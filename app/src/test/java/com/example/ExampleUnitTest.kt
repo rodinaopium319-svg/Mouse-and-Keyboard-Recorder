@@ -9,12 +9,16 @@ import com.example.data.model.RepeatMode
 import com.example.data.model.RsmkExportFile
 import com.example.data.model.ShortcutAction
 import com.example.data.model.ShortcutCompatibility
+import com.example.data.model.TimingMode
+import com.example.data.model.WindowsKeyboardLayout
 import com.example.engine.ImportFileOutcome
 import com.example.engine.KeyboardKeyMapper
 import com.example.engine.RsmkCompatibilityAnalyzer
 import com.example.engine.ShortcutManager
+import com.example.engine.WindowsDecodedEvent
 import com.example.engine.WindowsRsmkBinaryParser
 import com.example.engine.WindowsRsmkParseResult
+import com.example.engine.WindowsVirtualKeyMapper
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.assertEquals
@@ -177,21 +181,22 @@ class ExampleUnitTest {
 
         val cmds = imported.recording.commands
         assertTrue(cmds.size > 2000)
+        assertEquals(WindowsKeyboardLayout.ARABIC_101, rep.detectedKeyboardLayout)
 
-        // First real keystroke 'O' inherits Alt(54ms)+F1(108ms) release gap = 162ms
+        // First real keystroke VK_O (0x4F) -> Arabic 'خ' with Alt(54ms)+F1(108ms) release gap = 162ms
         assertEquals(KeyActionType.TEXT_CHAR, cmds[0].type)
-        assertEquals("o", cmds[0].textValue)
+        assertEquals("خ", cmds[0].textValue)
         assertEquals(162L, cmds[0].delayBeforeMs)
 
-        // Second real keystroke ']' inherits 89ms hold + 55ms up = 144ms
-        assertEquals("]", cmds[1].textValue)
+        // Second real keystroke VK_OEM_6 ']' (0xDD) -> Arabic 'د' with 89ms hold + 55ms up = 144ms
+        assertEquals("د", cmds[1].textValue)
         assertEquals(144L, cmds[1].delayBeforeMs)
 
-        // Space + d + h + q + Space + Enter + Ctrl+V
+        // Space + ي + ا + ض + Space + Enter + Ctrl+V
         assertEquals("Space", cmds[2].keyLabel)
-        assertEquals("d", cmds[3].textValue)
-        assertEquals("h", cmds[4].textValue)
-        assertEquals("q", cmds[5].textValue)
+        assertEquals("ي", cmds[3].textValue)
+        assertEquals("ا", cmds[4].textValue)
+        assertEquals("ض", cmds[5].textValue)
         assertEquals("Space", cmds[6].keyLabel)
         assertEquals("Enter", cmds[7].keyLabel)
         assertEquals(KeyActionType.SHORTCUT, cmds[8].type)
@@ -200,6 +205,20 @@ class ExampleUnitTest {
         // Simulate playback timeline duration matches original timing closely
         val totalPlaybackDelay = cmds.sumOf { it.delayBeforeMs }
         assertEquals(331138L, totalPlaybackDelay)
+
+        // Explicit English US re-parse from original binary bytes maps identical physical keys to Latin
+        val englishReParse = WindowsRsmkBinaryParser.parse(
+            bytes = imported.rawBinaryBytes,
+            fileName = rep.fileName,
+            directoryLabel = "Documents/RobotSoft/Records",
+            keyboardLayout = WindowsKeyboardLayout.ENGLISH_US
+        ) as WindowsRsmkParseResult.Success
+        assertEquals("o", englishReParse.recording.commands[0].textValue)
+        assertEquals("]", englishReParse.recording.commands[1].textValue)
+        assertEquals("d", englishReParse.recording.commands[3].textValue)
+        assertEquals("h", englishReParse.recording.commands[4].textValue)
+        assertEquals("q", englishReParse.recording.commands[5].textValue)
+        assertEquals(totalPlaybackDelay, englishReParse.recording.commands.sumOf { it.delayBeforeMs })
     }
 
     @Test
@@ -431,5 +450,343 @@ class ExampleUnitTest {
             repository = null
         )
         assertTrue(zipOutcome is ImportFileOutcome.UnrecognizedFormat)
+
+        // Unsupported v99 header must clearly fail without crashing
+        val v99 = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RSMK".toByteArray(Charsets.US_ASCII))
+            putInt(99)
+            putInt(40)
+        }.array()
+        val v99Result = WindowsRsmkBinaryParser.parse(v99, "future_v99.rsmk", "Documents/RobotSoft")
+        assertTrue(v99Result is WindowsRsmkParseResult.InvalidOrUnsupported)
+    }
+
+    @Test
+    fun `windows rsmk v1 framed and unframed binaries import cleanly ignoring mouse events`() {
+        // Variant A: RSMK v1 with ASCII signature + 12-byte <HHII records + 8-byte trailer
+        val sigAscii = "Robot Soft Mouse Record File\u0000".toByteArray(Charsets.US_ASCII)
+        val framedHeaderLen = 16 + sigAscii.size + 8 // [payloadLen][tag=3]
+        val recCountA = 4
+        val payloadA = recCountA * 12 + 8
+        val totalA = framedHeaderLen + payloadA
+        val bufA = ByteBuffer.allocate(totalA).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RSMK".toByteArray(Charsets.US_ASCII))
+            putInt(1)
+            putInt(totalA)
+            putInt(0)
+            put(sigAscii)
+            putInt(payloadA)
+            putInt(3)
+            // Mouse event (120ms) + 'O'(خ) down/up + 'K'(ن) down
+            putShort(1); putShort(100); putInt(200); putInt(120)
+            putShort(8); putShort(0x4F); putInt(0); putInt(30)
+            putShort(9); putShort(0x4F); putInt(0); putInt(25)
+            putShort(8); putShort(0x4B); putInt(0); putInt(0)
+            putInt(8); putInt(1)
+        }
+
+        val outcomeA = RsmkCompatibilityAnalyzer.inspectAndParse(
+            bytes = bufA.array(),
+            fileName = "legacy_v1_framed.rsmk",
+            directoryLabel = "Downloads",
+            repository = null,
+            keyboardLayout = WindowsKeyboardLayout.ENGLISH_US
+        )
+        assertTrue("Expected v1 framed success, got $outcomeA", outcomeA is ImportFileOutcome.WindowsBinaryImported)
+        val impA = outcomeA as ImportFileOutcome.WindowsBinaryImported
+        assertEquals(1, impA.report.formatVersion)
+        assertEquals(1, impA.report.mouseOrNonKeyboardSkippedCount)
+        assertEquals("o", impA.recording.commands[0].textValue)
+        assertEquals(120L, impA.recording.commands[0].delayBeforeMs)
+        assertEquals("k", impA.recording.commands[1].textValue)
+        assertEquals(55L, impA.recording.commands[1].delayBeforeMs)
+
+        // Variant B: RSMK v1 unframed direct 16-byte <IIII records without trailer
+        val sigB = "Robot Soft V1\u0000".toByteArray(Charsets.US_ASCII) // even length -> aligned at offset 30
+        val recCountB = 3
+        val totalB = 16 + sigB.size + recCountB * 16
+        val bufB = ByteBuffer.allocate(totalB).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RSMK".toByteArray(Charsets.US_ASCII))
+            putInt(1)
+            putInt(totalB)
+            putInt(0)
+            put(sigB)
+            // 16-byte record: mouse click (type=2, 250ms) + KeyDown 'H' (0x48, 40ms) + KeyUp 'H' (0x48, 0ms)
+            putInt(2); putInt(10); putInt(20); putInt(250)
+            putInt(8); putInt(0x48); putInt(0); putInt(40)
+            putInt(9); putInt(0x48); putInt(0); putInt(0)
+        }
+        val resB = WindowsRsmkBinaryParser.parse(
+            bytes = bufB.array(),
+            fileName = "legacy_v1_direct16.rsmk",
+            directoryLabel = "Downloads",
+            keyboardLayout = WindowsKeyboardLayout.ENGLISH_US
+        )
+        assertTrue("Expected v1 16-byte direct success, got $resB", resB is WindowsRsmkParseResult.Success)
+        val okB = resB as WindowsRsmkParseResult.Success
+        assertEquals(1, okB.report.formatVersion)
+        assertEquals(16, okB.report.recordStrideBytes)
+        assertEquals(1, okB.report.mouseOrNonKeyboardSkippedCount)
+        assertEquals("h", okB.recording.commands[0].textValue)
+        assertEquals(250L, okB.recording.commands[0].delayBeforeMs)
+    }
+
+    @Test
+    fun `arabic 101 mapping preserves ligatures punctuation and shift enter distinction`() {
+        val events = listOf(
+            WindowsDecodedEvent.KeyEventRecord(virtualKeyCode = 0x42, shift = false, delayMs = 20L), // لا
+            WindowsDecodedEvent.KeyEventRecord(virtualKeyCode = 0x47, shift = true, delayMs = 25L),  // لأ
+            WindowsDecodedEvent.KeyEventRecord(virtualKeyCode = 0x54, shift = true, delayMs = 25L),  // لإ
+            WindowsDecodedEvent.KeyEventRecord(virtualKeyCode = 0x42, shift = true, delayMs = 25L),  // لآ
+            WindowsDecodedEvent.KeyEventRecord(virtualKeyCode = 0xBF, shift = true, delayMs = 30L),  // ؟
+            WindowsDecodedEvent.KeyEventRecord(virtualKeyCode = 0x0D, shift = true, delayMs = 40L),  // Shift+Enter
+            WindowsDecodedEvent.KeyEventRecord(virtualKeyCode = 0x0D, shift = false, delayMs = 50L)  // Enter
+        )
+        val cmds = WindowsVirtualKeyMapper.toAndroidCommands(
+            events = events,
+            keyboardLayout = WindowsKeyboardLayout.ARABIC_101
+        )
+        assertEquals(listOf("لا", "لأ", "لإ", "لآ", "؟"), cmds.take(5).map { it.textValue })
+        assertEquals("Shift + Enter", cmds[5].keyLabel)
+        assertEquals(KeyboardKeyMapper.MOD_SHIFT, cmds[5].modifiers and KeyboardKeyMapper.MOD_SHIFT)
+        assertEquals("Enter", cmds[6].keyLabel)
+        assertEquals(0, cmds[6].modifiers)
+
+        // Export and re-import Arabic ligatures + Shift+Enter cleanly
+        val exported = WindowsRsmkBinaryParser.exportToWindowsRsmkBytes(
+            MacroRecording(name = "ArabicLigatures", commands = cmds)
+        )
+        val reimported = WindowsRsmkBinaryParser.parse(
+            bytes = exported.bytes,
+            fileName = "Arabic.rsmk",
+            directoryLabel = "Records",
+            keyboardLayout = WindowsKeyboardLayout.ARABIC_101
+        ) as WindowsRsmkParseResult.Success
+        assertEquals("لا", reimported.recording.commands[0].textValue)
+        assertEquals("لأ", reimported.recording.commands[1].textValue)
+        assertEquals("Shift + Enter", reimported.recording.commands[5].keyLabel)
+        assertEquals("Enter", reimported.recording.commands[6].keyLabel)
+    }
+
+    @Test
+    fun `timing modes and customizable trackbar allow 0ms to 100ms without 50ms or 5ms clamps`() {
+        val originalSettings = MacroPlaybackSettings(
+            timingMode = TimingMode.ORIGINAL_TIMING,
+            speedSliderPosition = 0.5f,
+            optimizeSpeed = false
+        )
+        assertEquals(175L, originalSettings.computeStepDelayMs(175L))
+        assertEquals(0L, originalSettings.computeStepDelayMs(0L))
+
+        for (targetMs in listOf(0L, 1L, 5L, 10L, 20L, 30L, 50L, 100L)) {
+            val customSettings = MacroPlaybackSettings(
+                timingMode = TimingMode.CUSTOM_SPEED,
+                customStepDelayMs = targetMs
+            )
+            assertEquals(targetMs, customSettings.effectiveCustomDelayMs())
+            assertEquals(targetMs, customSettings.computeStepDelayMs(450L))
+        }
+
+        // Custom slider range: 0ms..100ms step 5ms
+        val rangeZeroHundred = MacroPlaybackSettings(
+            timingMode = TimingMode.CUSTOM_SPEED,
+            speedMinMs = 0L,
+            speedMaxMs = 100L,
+            speedStepMs = 5L
+        )
+        assertEquals(0L, rangeZeroHundred.sliderPositionToCustomMs(0.0f))
+        assertEquals(50L, rangeZeroHundred.sliderPositionToCustomMs(0.5f))
+        assertEquals(100L, rangeZeroHundred.sliderPositionToCustomMs(1.0f))
+        assertEquals(0.2f, rangeZeroHundred.customMsToSliderPosition(20L), 0.001f)
+
+        // Custom slider range: 10ms..200ms step 10ms
+        val rangeTenTwoHundred = MacroPlaybackSettings(
+            timingMode = TimingMode.CUSTOM_SPEED,
+            speedMinMs = 10L,
+            speedMaxMs = 200L,
+            speedStepMs = 10L
+        )
+        assertEquals(10L, rangeTenTwoHundred.sliderPositionToCustomMs(0.0f))
+        assertEquals(200L, rangeTenTwoHundred.sliderPositionToCustomMs(1.0f))
+    }
+
+    private fun resolveAnalysisPackageFile(): File {
+        val candidates = listOf(
+            File("public/assets/aistudio/RSMK_v1_v2_Analysis_Package_a74dbe0a.txt"),
+            File("../public/assets/aistudio/RSMK_v1_v2_Analysis_Package_a74dbe0a.txt")
+        )
+        return candidates.first { it.exists() && it.isFile }
+    }
+
+    @Test
+    fun `real user RSMK v1 and v2 analysis package decodes and imports both binaries faithfully`() {
+        val pkgFile = resolveAnalysisPackageFile()
+        val pkgText = pkgFile.readText()
+        val sections = RsmkCompatibilityAnalyzer.extractAllBase64Sections(pkgText, pkgFile.name)
+
+        assertEquals(2, sections.size)
+        val (v1Bytes, v1Name) = sections[0]
+        val (v2Bytes, v2Name) = sections[1]
+
+        // Exact byte-for-byte lengths verified from forensic header analysis
+        assertEquals("سد و مد ويب.rsmk", v1Name)
+        assertEquals(282505, v1Bytes.size)
+        assertEquals("سد ومد ل اسلاير ضحكه كوبي.rsmk", v2Name)
+        assertEquals(59086, v2Bytes.size)
+
+        // Parse real RSMK v1 sample (odd record start offset 0x65 + 347 mouse move type=0 events + 16 clicks)
+        val v1Snapshot = v1Bytes.copyOf()
+        val v1Outcome = RsmkCompatibilityAnalyzer.inspectAndParse(
+            bytes = v1Bytes,
+            fileName = v1Name,
+            directoryLabel = "Documents/RobotSoft/Records"
+        )
+        assertTrue("Original v1 bytes must remain unmodified", v1Bytes.contentEquals(v1Snapshot))
+        assertTrue("Expected WindowsBinaryImported for V1, got $v1Outcome", v1Outcome is ImportFileOutcome.WindowsBinaryImported)
+
+        val v1Imported = v1Outcome as ImportFileOutcome.WindowsBinaryImported
+        val v1Report = v1Imported.report
+        assertEquals(1, v1Report.formatVersion)
+        assertEquals(282505, v1Report.declaredFileSize)
+        assertEquals(282505, v1Report.actualByteSize)
+        assertEquals("Robot Soft Mouse Record File, http://www.robot-soft.com", v1Report.headerSignatureText)
+        assertEquals(0x00045000, v1Report.headerField0C)
+        assertEquals(0x65, v1Report.recordsStartOffset)
+        assertEquals(12, v1Report.recordStrideBytes)
+        assertEquals(8, v1Report.trailerFirstInt)
+        assertEquals(1, v1Report.trailerSecondInt)
+        assertEquals(23533, v1Report.totalRawRecords)
+        assertEquals(11641, v1Report.keyDownCount)
+        assertEquals(11529, v1Report.keyUpCount)
+        assertEquals(363, v1Report.mouseOrNonKeyboardSkippedCount)
+        assertEquals(347, v1Report.skippedEventTypeHistogram[0])
+        assertEquals(8, v1Report.skippedEventTypeHistogram[1])
+        assertEquals(8, v1Report.skippedEventTypeHistogram[2])
+        assertEquals(373919L, v1Report.totalOriginalDurationMs)
+        assertTrue("Expected zero unmapped VKs in V1, found ${v1Report.unmappedVirtualKeys}", v1Report.unmappedVirtualKeys.isEmpty())
+        assertEquals(WindowsKeyboardLayout.ARABIC_101, v1Report.detectedKeyboardLayout)
+
+        val v1Cmds = v1Imported.recording.commands
+        assertTrue(v1Cmds.size > 10000)
+        // All delays leading into every keystroke (including delays absorbed from skipped mouse events) = 369,535ms;
+        // remaining 4,384ms is trailing release/idle tail after the final keypress (total 373,919ms in report).
+        assertEquals(369535L, v1Cmds.sumOf { it.delayBeforeMs })
+        // Verify shortcuts (e.g., Ctrl+V / Ctrl+A / Ctrl+Enter) & Arabic punctuation ('؟', 'خ', 'د') present
+        assertTrue(v1Cmds.any { it.type == KeyActionType.SHORTCUT && it.keyLabel == "Ctrl + V" })
+        assertTrue(v1Cmds.any { it.type == KeyActionType.SHORTCUT && it.keyLabel == "Ctrl + Enter" })
+        assertTrue(v1Cmds.any { it.textValue == "؟" })
+
+        // Parse real RSMK v2 sample alongside V1
+        val v2Outcome = RsmkCompatibilityAnalyzer.inspectAndParse(
+            bytes = v2Bytes,
+            fileName = v2Name,
+            directoryLabel = "Documents/RobotSoft/Records"
+        )
+        assertTrue("Expected WindowsBinaryImported for V2, got $v2Outcome", v2Outcome is ImportFileOutcome.WindowsBinaryImported)
+
+        val v2Imported = v2Outcome as ImportFileOutcome.WindowsBinaryImported
+        val v2Report = v2Imported.report
+        assertEquals(2, v2Report.formatVersion)
+        assertEquals(59086, v2Report.declaredFileSize)
+        assertEquals(59086, v2Report.actualByteSize)
+        assertEquals(0x9E, v2Report.recordsStartOffset)
+        assertEquals(12, v2Report.recordStrideBytes)
+        assertEquals(4910, v2Report.totalRawRecords)
+        assertEquals(2473, v2Report.keyDownCount)
+        assertEquals(2437, v2Report.keyUpCount)
+        assertEquals(0, v2Report.mouseOrNonKeyboardSkippedCount)
+        assertEquals(331138L, v2Report.totalOriginalDurationMs)
+        assertTrue(v2Report.unmappedVirtualKeys.isEmpty())
+        assertEquals(331138L, v2Imported.recording.commands.sumOf { it.delayBeforeMs })
+
+        // Verify v1 binary export & re-import preserves all converted commands without skipped loss
+        val v1ReExport = WindowsRsmkBinaryParser.exportToWindowsRsmkBytes(v1Imported.recording, targetVersion = 1)
+        assertEquals(1, v1ReExport.formatVersion)
+        assertEquals(0, v1ReExport.skippedCommandsCount)
+        assertEquals(v1Cmds.size, v1ReExport.exportedCommandCount)
+
+        val bufV1Out = ByteBuffer.wrap(v1ReExport.bytes).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(1, bufV1Out.getInt(4))
+        assertEquals(64, bufV1Out.getInt(0x14))
+        assertEquals(9, bufV1Out.getInt(0x54))
+        assertEquals(3, bufV1Out.getInt(0x61))
+
+        val v1ReImported = WindowsRsmkBinaryParser.parse(
+            bytes = v1ReExport.bytes,
+            fileName = "reexported_v1.rsmk",
+            directoryLabel = "Records",
+            keyboardLayout = WindowsKeyboardLayout.ARABIC_101
+        ) as WindowsRsmkParseResult.Success
+        assertEquals(1, v1ReImported.report.formatVersion)
+        assertEquals(0x65, v1ReImported.report.recordsStartOffset)
+        assertEquals(v1Cmds.size, v1ReImported.recording.commands.size)
+        assertEquals(
+            v1Cmds.take(150).map { Triple(it.type, it.keyLabel, it.modifiers) },
+            v1ReImported.recording.commands.take(150).map { Triple(it.type, it.keyLabel, it.modifiers) }
+        )
+
+        // Verify ZIP bundle containing real v1 binary imports cleanly
+        val zipOut = ByteArrayOutputStream()
+        ZipOutputStream(zipOut).use { zos ->
+            zos.putNextEntry(ZipEntry("samples/v1_sample.rsmk"))
+            zos.write(v1Bytes)
+            zos.closeEntry()
+        }
+        val zipV1Outcome = RsmkCompatibilityAnalyzer.inspectAndParse(
+            bytes = zipOut.toByteArray(),
+            fileName = "v1_bundle.zip",
+            directoryLabel = "Records"
+        ) as ImportFileOutcome.WindowsBinaryImported
+        assertEquals(1, zipV1Outcome.report.formatVersion)
+        assertEquals(v1Cmds.size, zipV1Outcome.recording.commands.size)
+    }
+
+    @Test
+    fun `v1 and v2 binary export round trips preserve Arabic English shortcuts and exact timings`() {
+        val sample = MacroRecording(
+            name = "DualVersionExport",
+            settings = MacroPlaybackSettings(defaultWindowsLayout = WindowsKeyboardLayout.ARABIC_101),
+            commands = listOf(
+                KeyboardCommand(type = KeyActionType.TEXT_CHAR, textValue = "س", keyLabel = "س", delayBeforeMs = 70L),
+                KeyboardCommand(type = KeyActionType.TEXT_CHAR, textValue = "د", keyLabel = "د", delayBeforeMs = 90L),
+                KeyboardCommand(type = KeyActionType.SPECIAL_KEY, keyCode = KeyEvent.KEYCODE_SPACE, keyLabel = "Space", textValue = " ", delayBeforeMs = 80L),
+                KeyboardCommand(type = KeyActionType.TEXT_CHAR, textValue = "؟", keyLabel = "؟", delayBeforeMs = 110L),
+                KeyboardCommand(type = KeyActionType.SHORTCUT, keyCode = KeyEvent.KEYCODE_V, modifiers = KeyboardKeyMapper.MOD_CTRL, keyLabel = "Ctrl + V", delayBeforeMs = 130L),
+                KeyboardCommand(type = KeyActionType.SHORTCUT, keyCode = KeyEvent.KEYCODE_ENTER, modifiers = KeyboardKeyMapper.MOD_CTRL, keyLabel = "Ctrl + Enter", delayBeforeMs = 140L),
+                KeyboardCommand(type = KeyActionType.SPECIAL_KEY, keyCode = KeyEvent.KEYCODE_ENTER, keyLabel = "Enter", textValue = "\n", delayBeforeMs = 85L)
+            )
+        )
+
+        for (targetVer in listOf(1, 2)) {
+            val exported = WindowsRsmkBinaryParser.exportToWindowsRsmkBytes(sample, targetVersion = targetVer)
+            assertEquals(targetVer, exported.formatVersion)
+            assertEquals(0, exported.skippedCommandsCount)
+            assertEquals(sample.commands.size, exported.exportedCommandCount)
+
+            val parsed = WindowsRsmkBinaryParser.parse(
+                bytes = exported.bytes,
+                fileName = "dual_v$targetVer.rsmk",
+                directoryLabel = "Records",
+                keyboardLayout = WindowsKeyboardLayout.ARABIC_101
+            ) as WindowsRsmkParseResult.Success
+
+            assertEquals(targetVer, parsed.report.formatVersion)
+            val cmds = parsed.recording.commands
+            assertEquals(sample.commands.size, cmds.size)
+            assertEquals("س", cmds[0].textValue)
+            assertEquals("د", cmds[1].textValue)
+            assertEquals(90L, cmds[1].delayBeforeMs)
+            assertEquals("Space", cmds[2].keyLabel)
+            assertEquals("؟", cmds[3].textValue)
+            assertEquals(110L, cmds[3].delayBeforeMs)
+            assertEquals("Ctrl + V", cmds[4].keyLabel)
+            assertEquals(130L, cmds[4].delayBeforeMs)
+            assertEquals("Ctrl + Enter", cmds[5].keyLabel)
+            assertEquals(140L, cmds[5].delayBeforeMs)
+            assertEquals("Enter", cmds[6].keyLabel)
+            assertEquals(85L, cmds[6].delayBeforeMs)
+        }
     }
 }
+
+

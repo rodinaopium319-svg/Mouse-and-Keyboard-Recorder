@@ -3,6 +3,7 @@ package com.example.engine
 import android.view.KeyEvent
 import com.example.data.model.KeyActionType
 import com.example.data.model.KeyboardCommand
+import com.example.data.model.WindowsKeyboardLayout
 
 /**
  * Intermediate representation of decoded events from a Windows recording
@@ -43,7 +44,58 @@ data class WindowsVkMappingTarget(
  */
 object WindowsVirtualKeyMapper {
 
-    fun toAndroidCommands(events: List<WindowsDecodedEvent>): List<KeyboardCommand> {
+    fun detectLikelyLayout(
+        events: List<WindowsDecodedEvent>,
+        fileNameHint: String = ""
+    ): WindowsKeyboardLayout {
+        if (fileNameHint.any { it in '\u0600'..'\u06FF' }) {
+            return WindowsKeyboardLayout.ARABIC_101
+        }
+        val keyDowns = events.filterIsInstance<WindowsDecodedEvent.KeyEventRecord>()
+            .filter { !it.isKeyUp && !it.ctrl && !it.alt && !isModifierVirtualKey(it.virtualKeyCode) }
+
+        if (keyDowns.isEmpty()) return WindowsKeyboardLayout.ENGLISH_US
+
+        // In Windows Arabic-101, OEM keys (']' 0xDD='د', '[' 0xDB='ج', ';' 0xBA='ك', '\'' 0xDE='ط',
+        // ',' 0xBC='و', '.' 0xBE='ز', '/' 0xBF='ظ', '`' 0xC0='ذ') act as regular Arabic letters
+        // and appear directly adjacent to 0x41..0x5A letter keys inside words without whitespace.
+        val arabicWordOemVks = setOf(0xBA, 0xBC, 0xBE, 0xBF, 0xC0, 0xDB, 0xDD, 0xDE)
+        var embeddedOemHits = 0
+        var totalLetterLike = 0
+
+        for (i in keyDowns.indices) {
+            val vk = keyDowns[i].virtualKeyCode
+            val isAlpha = vk in 0x41..0x5A
+            val isWordOem = vk in arabicWordOemVks && !keyDowns[i].shift
+            if (isAlpha || isWordOem) totalLetterLike++
+
+            if (isWordOem) {
+                val prevAlpha = i > 0 && keyDowns[i - 1].virtualKeyCode in 0x41..0x5A
+                val nextAlpha = i + 1 < keyDowns.size && keyDowns[i + 1].virtualKeyCode in 0x41..0x5A
+                if (prevAlpha || nextAlpha) {
+                    embeddedOemHits++
+                }
+            }
+        }
+
+        return if (embeddedOemHits >= 1) {
+            WindowsKeyboardLayout.ARABIC_101
+        } else {
+            WindowsKeyboardLayout.ENGLISH_US
+        }
+    }
+
+    fun toAndroidCommands(
+        events: List<WindowsDecodedEvent>,
+        keyboardLayout: WindowsKeyboardLayout = WindowsKeyboardLayout.AUTO_DETECT,
+        fileNameHint: String = ""
+    ): List<KeyboardCommand> {
+        val activeLayout = when (keyboardLayout) {
+            WindowsKeyboardLayout.AUTO_DETECT -> detectLikelyLayout(events, fileNameHint)
+            WindowsKeyboardLayout.ARABIC_101 -> WindowsKeyboardLayout.ARABIC_101
+            WindowsKeyboardLayout.ENGLISH_US -> WindowsKeyboardLayout.ENGLISH_US
+        }
+
         val result = mutableListOf<KeyboardCommand>()
         var accumulatedSkippedDelayMs = 0L
         var runningTimestampMs = 0L
@@ -66,7 +118,7 @@ object WindowsVirtualKeyMapper {
                     accumulatedSkippedDelayMs = 0L
                     runningTimestampMs += totalDelay
 
-                    val cmd = convertKeyRecord(ev, totalDelay, runningTimestampMs)
+                    val cmd = convertKeyRecord(ev, totalDelay, runningTimestampMs, activeLayout)
                     if (cmd != null) {
                         result.add(cmd)
                     }
@@ -79,7 +131,8 @@ object WindowsVirtualKeyMapper {
     private fun convertKeyRecord(
         ev: WindowsDecodedEvent.KeyEventRecord,
         delayMs: Long,
-        timestampMs: Long
+        timestampMs: Long,
+        layout: WindowsKeyboardLayout
     ): KeyboardCommand? {
         var mods = 0
         if (ev.ctrl) mods = mods or KeyboardKeyMapper.MOD_CTRL
@@ -143,7 +196,68 @@ object WindowsVirtualKeyMapper {
             )
         }
 
-        // Printable OEM punctuation on standard US layout when Ctrl/Alt are not held
+        // Preserve Shift modifier on Enter / Tab / Space / navigation keys
+        when (androidCode) {
+            KeyEvent.KEYCODE_ENTER -> return KeyboardCommand(
+                type = KeyActionType.SPECIAL_KEY,
+                keyCode = androidCode,
+                keyLabel = if (ev.shift) "Shift + Enter" else "Enter",
+                textValue = "\n",
+                modifiers = mods,
+                delayBeforeMs = delayMs,
+                timestampMs = timestampMs
+            )
+            KeyEvent.KEYCODE_SPACE -> return KeyboardCommand(
+                type = KeyActionType.SPECIAL_KEY,
+                keyCode = androidCode,
+                keyLabel = "Space",
+                textValue = " ",
+                modifiers = mods,
+                delayBeforeMs = delayMs,
+                timestampMs = timestampMs
+            )
+            KeyEvent.KEYCODE_TAB -> return KeyboardCommand(
+                type = KeyActionType.SPECIAL_KEY,
+                keyCode = androidCode,
+                keyLabel = if (ev.shift) "Shift + Tab" else "Tab",
+                textValue = "\t",
+                modifiers = mods,
+                delayBeforeMs = delayMs,
+                timestampMs = timestampMs
+            )
+            KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END,
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
+            KeyEvent.KEYCODE_INSERT, KeyEvent.KEYCODE_ESCAPE -> {
+                return KeyboardCommand(
+                    type = KeyActionType.SPECIAL_KEY,
+                    keyCode = androidCode,
+                    keyLabel = KeyboardKeyMapper.keyCodeToLabel(androidCode),
+                    modifiers = mods,
+                    delayBeforeMs = delayMs,
+                    timestampMs = timestampMs
+                )
+            }
+        }
+
+        // Map Windows physical VK + Shift according to active layout
+        if (layout == WindowsKeyboardLayout.ARABIC_101) {
+            val arabicText = mapWindowsVkToArabic101(ev.virtualKeyCode, ev.shift)
+            if (arabicText != null) {
+                return KeyboardCommand(
+                    type = KeyActionType.TEXT_CHAR,
+                    keyCode = androidCode,
+                    keyLabel = arabicText,
+                    textValue = arabicText,
+                    delayBeforeMs = delayMs,
+                    timestampMs = timestampMs
+                )
+            }
+        }
+
+        // English US printable digits & OEM punctuation
         val oemPrintable = mapOemOrDigitVkToPrintableChar(ev.virtualKeyCode, ev.shift)
         if (oemPrintable != null) {
             return KeyboardCommand(
@@ -157,33 +271,6 @@ object WindowsVirtualKeyMapper {
         }
 
         return when (androidCode) {
-            KeyEvent.KEYCODE_ENTER -> KeyboardCommand(
-                type = KeyActionType.SPECIAL_KEY,
-                keyCode = androidCode,
-                keyLabel = "Enter",
-                textValue = "\n",
-                modifiers = mods,
-                delayBeforeMs = delayMs,
-                timestampMs = timestampMs
-            )
-            KeyEvent.KEYCODE_SPACE -> KeyboardCommand(
-                type = KeyActionType.SPECIAL_KEY,
-                keyCode = androidCode,
-                keyLabel = "Space",
-                textValue = " ",
-                modifiers = mods,
-                delayBeforeMs = delayMs,
-                timestampMs = timestampMs
-            )
-            KeyEvent.KEYCODE_TAB -> KeyboardCommand(
-                type = KeyActionType.SPECIAL_KEY,
-                keyCode = androidCode,
-                keyLabel = "Tab",
-                textValue = "\t",
-                modifiers = mods,
-                delayBeforeMs = delayMs,
-                timestampMs = timestampMs
-            )
             in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> {
                 val base = 'a' + (androidCode - KeyEvent.KEYCODE_A)
                 val finalChar = if (ev.shift) base.uppercaseChar() else base
@@ -204,6 +291,100 @@ object WindowsVirtualKeyMapper {
                 delayBeforeMs = delayMs,
                 timestampMs = timestampMs
             )
+        }
+    }
+
+    fun mapWindowsVkToArabic101(vk: Int, shift: Boolean): String? {
+        if (!shift) {
+            return when (vk) {
+                0x51 -> "ض"
+                0x57 -> "ص"
+                0x45 -> "ث"
+                0x52 -> "ق"
+                0x54 -> "ف"
+                0x59 -> "غ"
+                0x55 -> "ع"
+                0x49 -> "ه"
+                0x4F -> "خ"
+                0x50 -> "ح"
+                0xDB -> "ج"
+                0xDD -> "د"
+                0x41 -> "ش"
+                0x53 -> "س"
+                0x44 -> "ي"
+                0x46 -> "ب"
+                0x47 -> "ل"
+                0x48 -> "ا"
+                0x4A -> "ت"
+                0x4B -> "ن"
+                0x4C -> "م"
+                0xBA -> "ك"
+                0xDE -> "ط"
+                0x5A -> "ئ"
+                0x58 -> "ء"
+                0x43 -> "ؤ"
+                0x56 -> "ر"
+                0x42 -> "لا"
+                0x4E -> "ى"
+                0x4D -> "ة"
+                0xBC -> "و"
+                0xBE -> "ز"
+                0xBF -> "ظ"
+                0xC0 -> "ذ"
+                in 0x30..0x39 -> ('0' + (vk - 0x30)).toString()
+                in 0x60..0x69 -> ('0' + (vk - 0x60)).toString()
+                0xBD -> "-"
+                0xBB -> "="
+                0xDC -> "\\"
+                0x6A -> "*"
+                0x6B -> "+"
+                0x6D -> "-"
+                0x6E -> "."
+                0x6F -> "/"
+                else -> null
+            }
+        } else {
+            return when (vk) {
+                0x51 -> "\u064E" // Fatha
+                0x57 -> "\u064B" // Fathatan
+                0x45 -> "\u064F" // Damma
+                0x52 -> "\u064C" // Dammatan
+                0x54 -> "لإ"
+                0x59 -> "إ"
+                0x55 -> "\u2018"
+                0x49 -> "÷"
+                0x4F -> "×"
+                0x50 -> "؛"
+                0xDB -> "<"
+                0xDD -> ">"
+                0x41 -> "\u0650" // Kasra
+                0x53 -> "\u064D" // Kasratan
+                0x44 -> "]"
+                0x46 -> "["
+                0x47 -> "لأ"
+                0x48 -> "أ"
+                0x4A -> "ـ"
+                0x4B -> "،"
+                0x4C -> "/"
+                0xBA -> ":"
+                0xDE -> "\""
+                0x5A -> "~"
+                0x58 -> "\u0652" // Sukun
+                0x43 -> "}"
+                0x56 -> "{"
+                0x42 -> "لآ"
+                0x4E -> "آ"
+                0x4D -> "\u2019"
+                0xBC -> ","
+                0xBE -> "."
+                0xBF -> "؟"
+                0xC0 -> "\u0651" // Shadda
+                in 0x30..0x39 -> ")!@#$%^&*("[vk - 0x30].toString()
+                0xBD -> "_"
+                0xBB -> "+"
+                0xDC -> "|"
+                else -> null
+            }
         }
     }
 
@@ -295,7 +476,10 @@ object WindowsVirtualKeyMapper {
         }
     }
 
-    fun mapAndroidCommandToWindowsVk(cmd: KeyboardCommand): WindowsVkMappingTarget? {
+    fun mapAndroidCommandToWindowsVk(
+        cmd: KeyboardCommand,
+        preferredLayout: WindowsKeyboardLayout = WindowsKeyboardLayout.AUTO_DETECT
+    ): WindowsVkMappingTarget? {
         if (cmd.type == KeyActionType.DELAY) return null
 
         val ctrl = (cmd.modifiers and KeyboardKeyMapper.MOD_CTRL) != 0
@@ -307,6 +491,19 @@ object WindowsVirtualKeyMapper {
             if (vk != 0) {
                 return WindowsVkMappingTarget(vk = vk, shift = shift, ctrl = ctrl, alt = alt)
             }
+        }
+
+        if (cmd.textValue == "." &&
+            (cmd.keyCode == KeyEvent.KEYCODE_NUMPAD_DOT || preferredLayout == WindowsKeyboardLayout.ARABIC_101)
+        ) {
+            return WindowsVkMappingTarget(0x6E, shift = false)
+        }
+
+        when (cmd.textValue) {
+            "لا" -> return WindowsVkMappingTarget(0x42, shift = false)
+            "لأ" -> return WindowsVkMappingTarget(0x47, shift = true)
+            "لإ" -> return WindowsVkMappingTarget(0x54, shift = true)
+            "لآ" -> return WindowsVkMappingTarget(0x42, shift = true)
         }
 
         if (cmd.textValue.length == 1) {
@@ -345,6 +542,7 @@ object WindowsVirtualKeyMapper {
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> 0x30 + (keyCode - KeyEvent.KEYCODE_0)
             in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 0x41 + (keyCode - KeyEvent.KEYCODE_A)
             in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> 0x60 + (keyCode - KeyEvent.KEYCODE_NUMPAD_0)
+            KeyEvent.KEYCODE_NUMPAD_DOT -> 0x6E
             in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0x70 + (keyCode - KeyEvent.KEYCODE_F1)
             KeyEvent.KEYCODE_SEMICOLON -> 0xBA
             KeyEvent.KEYCODE_EQUALS -> 0xBB
@@ -401,7 +599,7 @@ object WindowsVirtualKeyMapper {
             '}' -> WindowsVkMappingTarget(0xDD, shift = true)
             '\'' -> WindowsVkMappingTarget(0xDE, shift = false)
             '"' -> WindowsVkMappingTarget(0xDE, shift = true)
-            // Standard Windows Arabic-101 physical key positions
+            // Standard Windows Arabic-101 physical key positions & punctuation
             'ض' -> WindowsVkMappingTarget(0x51)
             'ص' -> WindowsVkMappingTarget(0x57)
             'ث' -> WindowsVkMappingTarget(0x45)
@@ -435,6 +633,25 @@ object WindowsVirtualKeyMapper {
             'ز' -> WindowsVkMappingTarget(0xBE)
             'ظ' -> WindowsVkMappingTarget(0xBF)
             'ذ' -> WindowsVkMappingTarget(0xC0)
+            'أ' -> WindowsVkMappingTarget(0x48, shift = true)
+            'إ' -> WindowsVkMappingTarget(0x59, shift = true)
+            'آ' -> WindowsVkMappingTarget(0x4E, shift = true)
+            '؟' -> WindowsVkMappingTarget(0xBF, shift = true)
+            '،' -> WindowsVkMappingTarget(0x4B, shift = true)
+            '؛' -> WindowsVkMappingTarget(0x50, shift = true)
+            'ـ' -> WindowsVkMappingTarget(0x4A, shift = true)
+            '÷' -> WindowsVkMappingTarget(0x49, shift = true)
+            '×' -> WindowsVkMappingTarget(0x4F, shift = true)
+            '\u064E' -> WindowsVkMappingTarget(0x51, shift = true)
+            '\u064B' -> WindowsVkMappingTarget(0x57, shift = true)
+            '\u064F' -> WindowsVkMappingTarget(0x45, shift = true)
+            '\u064C' -> WindowsVkMappingTarget(0x52, shift = true)
+            '\u0650' -> WindowsVkMappingTarget(0x41, shift = true)
+            '\u064D' -> WindowsVkMappingTarget(0x53, shift = true)
+            '\u0652' -> WindowsVkMappingTarget(0x58, shift = true)
+            '\u0651' -> WindowsVkMappingTarget(0xC0, shift = true)
+            '\u2018' -> WindowsVkMappingTarget(0x55, shift = true)
+            '\u2019' -> WindowsVkMappingTarget(0x4D, shift = true)
             else -> null
         }
     }

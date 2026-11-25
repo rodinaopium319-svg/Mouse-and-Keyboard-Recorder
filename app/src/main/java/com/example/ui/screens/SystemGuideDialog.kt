@@ -34,9 +34,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.data.model.KeyActionType
+import com.example.data.model.WindowsKeyboardLayout
 import com.example.engine.ImportFileOutcome
 import com.example.ui.components.WindowsButton
 import com.example.ui.components.WindowsGroupBox
+import com.example.ui.components.WindowsRadioButton
 import com.example.ui.components.WindowsTextBox
 import com.example.ui.theme.WinPalette
 
@@ -226,9 +229,9 @@ fun WindowsRsmkCompatibilityDialog(
 
                     WindowsGroupBox(title = "Unrecognized Binary Variant (No Guessing)") {
                         Text(
-                            text = "This file is not a recognized RobotSoft .rsmk v2 binary, Android JSON, ZIP archive, Base64 .txt, or HEX dump. " +
+                            text = "This file did not match a valid RobotSoft .rsmk (v1/v2) binary, Android JSON, ZIP archive, Base64 .txt, or HEX dump. " +
                                 "No fake extension-only conversion was performed and your original file was not altered.\n\n" +
-                                "• You can import raw .rsmk v2 files, .zip archives containing .rsmk, Base64-encoded .txt files, or HEX text dumps.",
+                                "• Supported formats: Windows .rsmk (v1 and v2), .zip archives containing .rsmk, Base64-encoded .txt files, or HEX text dumps.",
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             color = WinPalette.TextPrimary
@@ -251,10 +254,28 @@ fun WindowsRsmkCompatibilityDialog(
 @Composable
 fun WindowsRsmkImportSuccessDialog(
     imported: ImportFileOutcome.WindowsBinaryImported,
+    onChangeLayout: (WindowsKeyboardLayout) -> Unit,
     onOpenEditor: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val report = imported.report
+    val decodedPreview = remember(imported.recording.commands) {
+        buildString {
+            for (cmd in imported.recording.commands.take(120)) {
+                when (cmd.type) {
+                    KeyActionType.TEXT_CHAR -> append(cmd.textValue)
+                    KeyActionType.SPECIAL_KEY -> when (cmd.keyCode) {
+                        android.view.KeyEvent.KEYCODE_SPACE -> append(' ')
+                        android.view.KeyEvent.KEYCODE_ENTER -> append("\n[Enter] ")
+                        android.view.KeyEvent.KEYCODE_DEL -> append("[BS]")
+                        else -> append("[${cmd.keyLabel}]")
+                    }
+                    KeyActionType.SHORTCUT -> append("[${cmd.keyLabel}]")
+                    KeyActionType.DELAY -> Unit
+                }
+            }
+        }.trim()
+    }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = WinPalette.ClientBg,
@@ -289,13 +310,14 @@ fun WindowsRsmkImportSuccessDialog(
                         Text(
                             text = "Recording: ${imported.recording.name}\n" +
                                 "Source: $containerText (${report.fileName})\n" +
-                                "Format: RobotSoft RSMK Binary v${report.formatVersion} (${report.actualByteSize} bytes)\n" +
-                                "Raw Binary Records: ${report.totalRawRecords} (KeyDown=${report.keyDownCount}, KeyUp=${report.keyUpCount})\n" +
-                                "Converted Keyboard Commands: ${report.convertedCommandCount} (Shortcuts=${report.shortcutCount})\n" +
-                                "Mouse / Non-Keyboard Events Ignored: ${report.mouseOrNonKeyboardSkippedCount}\n" +
-                                "Original Timeline Duration Preserved: ${durationSec}s (${report.totalOriginalDurationMs} ms)",
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
+                                "Format: RobotSoft RSMK v${report.formatVersion} (${report.recordStrideBytes}B records @ 0x${report.recordsStartOffset.toString(16).uppercase()}, ${report.actualByteSize} bytes)\n" +
+                                "Keyboard Layout: ${report.detectedKeyboardLayout.label}\n" +
+                                "Raw Records: ${report.totalRawRecords} (KeyDown=${report.keyDownCount}, KeyUp=${report.keyUpCount})\n" +
+                                "Converted Commands: ${report.convertedCommandCount} (Shortcuts=${report.shortcutCount})\n" +
+                                "Mouse / Non-Keyboard Skipped: ${report.mouseOrNonKeyboardSkippedCount}\n" +
+                                "Original Duration Preserved: ${durationSec}s (${report.totalOriginalDurationMs} ms)",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
                             color = WinPalette.TextPrimary
                         )
                         if (report.unmappedVirtualKeys.isNotEmpty()) {
@@ -309,14 +331,37 @@ fun WindowsRsmkImportSuccessDialog(
                         }
                     }
 
-                    WindowsGroupBox(title = "Compatibility & Integrity") {
-                        Text(
-                            text = "• Source file contents were parsed in memory without modifying the original file.\n" +
-                                "• You can now edit commands, adjust speed/repeat settings, or play back on Android.",
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = WinPalette.TextSecondary
-                        )
+                    if (imported.rawBinaryBytes.isNotEmpty()) {
+                        WindowsGroupBox(title = "VK Keymap Layout & Decoded Preview") {
+                            Text(
+                                text = ".rsmk files store Windows physical VK_* codes. Select layout to re-map Arabic or English cleanly:",
+                                fontSize = 11.sp,
+                                color = WinPalette.TextSecondary
+                            )
+                            WindowsRadioButton(
+                                selected = report.detectedKeyboardLayout == WindowsKeyboardLayout.ARABIC_101,
+                                label = "Arabic (101) — العربية",
+                                onClick = { onChangeLayout(WindowsKeyboardLayout.ARABIC_101) }
+                            )
+                            WindowsRadioButton(
+                                selected = report.detectedKeyboardLayout == WindowsKeyboardLayout.ENGLISH_US,
+                                label = "English (US)",
+                                onClick = { onChangeLayout(WindowsKeyboardLayout.ENGLISH_US) }
+                            )
+                            if (decodedPreview.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = decodedPreview,
+                                    fontSize = 12.sp,
+                                    color = WinPalette.TextPrimary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color.White)
+                                        .border(1.dp, WinPalette.InputBorder)
+                                        .padding(6.dp)
+                                )
+                            }
+                        }
                     }
 
                     Row(

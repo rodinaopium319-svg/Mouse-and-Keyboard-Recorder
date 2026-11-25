@@ -68,12 +68,29 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
-        val fileName = resolveFileName(uri)
-        val bytes = runCatching {
+        runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val rawFileName = resolveFileName(uri)
+        val readResult = runCatching {
             contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull() ?: return@registerForActivityResult
+                ?: error("File provider returned an empty stream.")
+        }
+        val bytes = readResult.getOrElse { err ->
+            Toast.makeText(
+                this,
+                "Unable to read selected file '$rawFileName': ${err.message ?: "permission denied"}",
+                Toast.LENGTH_LONG
+            ).show()
+            return@registerForActivityResult
+        }
+        if (bytes.isEmpty()) {
+            Toast.makeText(this, "Selected file '$rawFileName' is empty (0 bytes).", Toast.LENGTH_LONG).show()
+            return@registerForActivityResult
+        }
+        val effectiveName = normalizeFileNameForBytes(rawFileName, bytes)
 
-        when (val outcome = MacroRecorderApplication.engine.inspectAndImportBytes(bytes, fileName)) {
+        when (val outcome = MacroRecorderApplication.engine.inspectAndImportBytes(bytes, effectiveName)) {
             is ImportFileOutcome.AndroidRecordingImported -> {
                 Toast.makeText(
                     this,
@@ -85,7 +102,7 @@ class MainActivity : ComponentActivity() {
                 importedWindowsResultState.value = outcome
                 Toast.makeText(
                     this,
-                    "Imported Windows .rsmk '${outcome.recording.name}' (${outcome.report.convertedCommandCount} keys)",
+                    "Imported Windows .rsmk v${outcome.report.formatVersion} '${outcome.recording.name}' (${outcome.report.convertedCommandCount} keys)",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -112,16 +129,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var pendingWindowsExportVersion: Int = 2
+
     private val exportWindowsBinaryLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
         runCatching {
-            val res = MacroRecorderApplication.engine.exportActiveRecordingWindowsBinary()
+            val targetVersion = pendingWindowsExportVersion
+            val res = MacroRecorderApplication.engine.exportActiveRecordingWindowsBinary(targetVersion)
             contentResolver.openOutputStream(uri)?.use { it.write(res.bytes) }
             Toast.makeText(
                 this,
-                "Exported Windows .rsmk v2 (${res.exportedCommandCount} keys, ${res.bytes.size} bytes)",
+                "Exported Windows .rsmk v$targetVersion (${res.exportedCommandCount} keys, ${res.bytes.size} bytes)",
                 Toast.LENGTH_LONG
             ).show()
         }.onFailure {
@@ -197,14 +217,25 @@ class MainActivity : ComponentActivity() {
                             onRenameRecording = { rec -> renamingRecording = rec },
                             onDeleteRecording = { rec -> engine.deleteRecording(rec.id) },
                             onImportRecording = {
-                                importDocumentLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*"))
+                                importDocumentLauncher.launch(
+                                    arrayOf(
+                                        "*/*",
+                                        "application/octet-stream",
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/json",
+                                        "text/plain"
+                                    )
+                                )
                             },
                             onExportRecording = {
                                 val fileName = "${activeRecording.name.ifBlank { "macro" }}.rsmk"
                                 exportDocumentLauncher.launch(fileName)
                             },
-                            onExportWindowsBinary = {
-                                val fileName = "${activeRecording.name.ifBlank { "macro" }}_win.rsmk"
+                            onExportWindowsBinary = { version ->
+                                pendingWindowsExportVersion = version
+                                val suffix = if (version == 1) "_win_v1.rsmk" else "_win.rsmk"
+                                val fileName = "${activeRecording.name.ifBlank { "macro" }}$suffix"
                                 exportWindowsBinaryLauncher.launch(fileName)
                             },
                             onOpenEditor = { currentScreen = ActiveScreen.EDITOR },
@@ -241,8 +272,12 @@ class MainActivity : ComponentActivity() {
                             },
                             onRepeatClick = { engine.startRepeat() },
                             onUpdateSettings = { transform -> engine.updateSettings(transform) },
+                            onUpdateTimingMode = { mode -> engine.updateTimingModeLive(mode) },
                             onUpdateSpeedSlider = { pos -> engine.updateSpeedSliderLive(pos) },
                             onUpdateCustomSpeedMs = { ms -> engine.updateCustomSpeedMsLive(ms) },
+                            onUpdateSpeedRange = { minMs, maxMs, stepMs ->
+                                engine.updateSpeedRangeLive(minMs, maxMs, stepMs)
+                            },
                             onOpenFloatingExpanded = { launchFloatingWithPermissionCheck(FloatingMode.EXPANDED) },
                             onOpenFloatingMini = { launchFloatingWithPermissionCheck(FloatingMode.MINI) },
                             onInAppCaptureTextChange = { text -> engine.updateInAppCaptureText(text) },
@@ -327,6 +362,17 @@ class MainActivity : ComponentActivity() {
                 importedWindowsResultState.value?.let { imported ->
                     WindowsRsmkImportSuccessDialog(
                         imported = imported,
+                        onChangeLayout = { layout ->
+                            val remapped = engine.remapExistingWindowsImport(
+                                existingId = imported.recording.id,
+                                rawBinaryBytes = imported.rawBinaryBytes,
+                                fileName = imported.report.fileName,
+                                keyboardLayout = layout
+                            )
+                            if (remapped != null) {
+                                importedWindowsResultState.value = remapped
+                            }
+                        },
                         onOpenEditor = { currentScreen = ActiveScreen.EDITOR },
                         onDismiss = { importedWindowsResultState.value = null }
                     )
@@ -368,16 +414,36 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun resolveFileName(uri: Uri): String {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0) {
-                    val name = cursor.getString(idx)
-                    if (!name.isNullOrBlank()) return name
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
                 }
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "recording.rsmk"
+        val segment = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+        return segment.ifBlank { "recording.rsmk" }
+    }
+
+    private fun normalizeFileNameForBytes(rawName: String, bytes: ByteArray): String {
+        val trimmed = rawName.trim().ifBlank { "recording" }
+        val hasKnownExt = listOf(".rsmk", ".zip", ".json", ".txt", ".hex").any {
+            trimmed.endsWith(it, ignoreCase = true)
+        }
+        if (hasKnownExt) return trimmed
+        if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+            return "$trimmed.zip"
+        }
+        if (bytes.size >= 4 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'S'.code.toByte() &&
+            bytes[2] == 'M'.code.toByte() && bytes[3] == 'K'.code.toByte()
+        ) {
+            return "$trimmed.rsmk"
+        }
+        return "$trimmed.rsmk"
     }
 
     private fun launchFloatingWithPermissionCheck(mode: FloatingMode) {

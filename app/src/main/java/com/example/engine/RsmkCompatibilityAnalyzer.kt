@@ -3,6 +3,7 @@ package com.example.engine
 import com.example.data.db.MacroRepository
 import com.example.data.model.MacroRecording
 import com.example.data.model.RsmkExportFile
+import com.example.data.model.WindowsKeyboardLayout
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.ByteArrayInputStream
@@ -15,7 +16,8 @@ sealed interface ImportFileOutcome {
 
     data class WindowsBinaryImported(
         val recording: MacroRecording,
-        val report: WindowsRsmkParseReport
+        val report: WindowsRsmkParseReport,
+        val rawBinaryBytes: ByteArray = ByteArray(0)
     ) : ImportFileOutcome
 
     data class WindowsNativeRsmkDetected(
@@ -45,7 +47,8 @@ object RsmkCompatibilityAnalyzer {
         bytes: ByteArray,
         fileName: String,
         directoryLabel: String,
-        repository: MacroRepository? = null
+        repository: MacroRepository? = null,
+        keyboardLayout: WindowsKeyboardLayout = WindowsKeyboardLayout.AUTO_DETECT
     ): ImportFileOutcome {
         return inspectAndParseInternal(
             bytes = bytes,
@@ -53,6 +56,7 @@ object RsmkCompatibilityAnalyzer {
             directoryLabel = directoryLabel,
             sourceContainer = null,
             depth = 0,
+            keyboardLayout = keyboardLayout,
             jsonImporter = { rawJson, fallbackName, dir ->
                 repository?.importFromJson(rawJson, fallbackName, dir)
                     ?: importFromJsonStandalone(rawJson, fallbackName, dir)
@@ -66,6 +70,7 @@ object RsmkCompatibilityAnalyzer {
         directoryLabel: String,
         sourceContainer: String?,
         depth: Int,
+        keyboardLayout: WindowsKeyboardLayout,
         jsonImporter: (String, String, String) -> MacroRecording?
     ): ImportFileOutcome {
         if (bytes.isEmpty()) {
@@ -80,9 +85,21 @@ object RsmkCompatibilityAnalyzer {
 
         // 1. Direct Windows Binary .rsmk ("RSMK" magic header)
         if (WindowsRsmkBinaryParser.isRsmkBinaryMagic(bytes)) {
-            return when (val parsed = WindowsRsmkBinaryParser.parse(bytes, fileName, directoryLabel, sourceContainer)) {
+            return when (
+                val parsed = WindowsRsmkBinaryParser.parse(
+                    bytes = bytes,
+                    fileName = fileName,
+                    directoryLabel = directoryLabel,
+                    sourceContainer = sourceContainer,
+                    keyboardLayout = keyboardLayout
+                )
+            ) {
                 is WindowsRsmkParseResult.Success -> {
-                    ImportFileOutcome.WindowsBinaryImported(parsed.recording, parsed.report)
+                    ImportFileOutcome.WindowsBinaryImported(
+                        recording = parsed.recording,
+                        report = parsed.report,
+                        rawBinaryBytes = bytes
+                    )
                 }
                 is WindowsRsmkParseResult.InvalidOrUnsupported -> {
                     ImportFileOutcome.UnrecognizedFormat(fileName, parsed.reason)
@@ -98,6 +115,7 @@ object RsmkCompatibilityAnalyzer {
                 directoryLabel = directoryLabel,
                 parentContainer = sourceContainer,
                 depth = depth,
+                keyboardLayout = keyboardLayout,
                 jsonImporter = jsonImporter
             )
         }
@@ -125,6 +143,7 @@ object RsmkCompatibilityAnalyzer {
                     directoryLabel = directoryLabel,
                     sourceContainer = containerLabel,
                     depth = depth + 1,
+                    keyboardLayout = keyboardLayout,
                     jsonImporter = jsonImporter
                 )
             }
@@ -142,6 +161,7 @@ object RsmkCompatibilityAnalyzer {
                     directoryLabel = directoryLabel,
                     sourceContainer = containerLabel,
                     depth = depth + 1,
+                    keyboardLayout = keyboardLayout,
                     jsonImporter = jsonImporter
                 )
             }
@@ -195,6 +215,7 @@ object RsmkCompatibilityAnalyzer {
         directoryLabel: String,
         parentContainer: String?,
         depth: Int,
+        keyboardLayout: WindowsKeyboardLayout,
         jsonImporter: (String, String, String) -> MacroRecording?
     ): ImportFileOutcome {
         data class ZipCandidate(val entryName: String, val data: ByteArray, val priority: Int)
@@ -266,6 +287,7 @@ object RsmkCompatibilityAnalyzer {
                 directoryLabel = directoryLabel,
                 sourceContainer = containerLabel,
                 depth = depth + 1,
+                keyboardLayout = keyboardLayout,
                 jsonImporter = jsonImporter
             )
             when (outcome) {
@@ -282,27 +304,41 @@ object RsmkCompatibilityAnalyzer {
     }
 
     /**
-     * Parses labeled Base64 exports (e.g. `Original filename: ...` + `BEGIN RSMK BASE64 ... END RSMK BASE64`)
-     * or raw Base64 text files whose decoded payload matches a supported recording/archive format.
+     * Extracts all Base64-encoded RSMK payloads from labeled text exports:
+     * supports both `BEGIN RSMK BASE64` / `END RSMK BASE64` and `Base64 begins:` / `Base64 ends:`,
+     * as well as raw single-payload Base64 text files.
      */
-    private fun tryExtractBase64Payload(text: String, defaultFileName: String): Pair<ByteArray, String>? {
-        val originalNameMatch = Regex("""Original filename:\s*(.+?)(?=\s+Original size:|\r?\n|$)""").find(text)
+    fun extractAllBase64Sections(text: String, defaultFileName: String): List<Pair<ByteArray, String>> {
+        val results = mutableListOf<Pair<ByteArray, String>>()
+        val sectionRegex = Regex(
+            pattern = """(?:BEGIN RSMK BASE64|Base64 begins:)([\s\S]*?)(?:END RSMK BASE64|Base64 ends:)"""
+        )
+        val filenameRegex = Regex("""Original filename:\s*(.+?)(?=\s+Original size:|\s+Original byte|\r?\n|$)""")
+
+        var lastSectionEnd = 0
+        for (match in sectionRegex.findAll(text)) {
+            val headerLookback = text.substring(lastSectionEnd, match.range.first)
+            val matchedName = filenameRegex.findAll(headerLookback).lastOrNull()
+                ?.groupValues?.getOrNull(1)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "${defaultFileName.substringBeforeLast('.')}.rsmk"
+
+            val body = match.groupValues[1]
+            val cleanB64 = body.filter {
+                it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '='
+            }
+            val decoded = decodeBase64Strict(cleanB64)
+            if (decoded != null && decoded.isNotEmpty()) {
+                results.add(decoded to matchedName)
+            }
+            lastSectionEnd = match.range.last + 1
+        }
+        if (results.isNotEmpty()) return results
+
+        val originalNameMatch = filenameRegex.find(text)
         val innerName = originalNameMatch?.groupValues?.getOrNull(1)?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: "${defaultFileName.substringBeforeLast('.')}.rsmk"
-
-        val beginIdx = text.indexOf("BEGIN RSMK BASE64")
-        val endIdx = text.indexOf("END RSMK BASE64")
-        if (beginIdx >= 0 && endIdx > beginIdx) {
-            val section = text.substring(beginIdx + "BEGIN RSMK BASE64".length, endIdx)
-                .trimStart('—', '–', '-', ' ', '\r', '\n', '\t')
-                .trimEnd('—', '–', '-', ' ', '\r', '\n', '\t')
-            val cleanB64 = section.filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' }
-            val decoded = decodeBase64Strict(cleanB64)
-            if (decoded != null && decoded.isNotEmpty()) {
-                return decoded to innerName
-            }
-        }
 
         // Plain Base64 fallback: accept only when non-whitespace chars are pure Base64 and decode cleanly
         // into RSMK binary, ZIP, or JSON.
@@ -310,15 +346,19 @@ object RsmkCompatibilityAnalyzer {
         if (stripped.length >= 16 && stripped.length % 4 == 0 &&
             stripped.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' }
         ) {
-            val decoded = decodeBase64Strict(stripped) ?: return null
+            val decoded = decodeBase64Strict(stripped) ?: return emptyList()
             val looksValidPayload = WindowsRsmkBinaryParser.isRsmkBinaryMagic(decoded) ||
                 isZipHeader(decoded) ||
                 decoded.firstOrNull()?.toInt()?.toChar() in listOf('{', '[')
             if (looksValidPayload) {
-                return decoded to innerName
+                results.add(decoded to innerName)
             }
         }
-        return null
+        return results
+    }
+
+    private fun tryExtractBase64Payload(text: String, defaultFileName: String): Pair<ByteArray, String>? {
+        return extractAllBase64Sections(text, defaultFileName).firstOrNull()
     }
 
     /**

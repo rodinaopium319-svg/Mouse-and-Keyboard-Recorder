@@ -36,13 +36,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.data.model.EnterKeyBehavior
 import com.example.data.model.KeyShortcutBinding
 import com.example.data.model.MacroPlaybackSettings
 import com.example.data.model.ShortcutAction
+import com.example.data.model.WindowsKeyboardLayout
 import com.example.ui.components.WindowsButton
 import com.example.ui.components.WindowsCheckbox
 import com.example.ui.components.WindowsGroupBox
 import com.example.ui.components.WindowsNumericUpDown
+import com.example.ui.components.WindowsRadioButton
 import com.example.ui.components.WindowsTextBox
 import com.example.ui.theme.WinPalette
 
@@ -58,6 +61,8 @@ fun OptionsDialog(
     var doNotStopOnManualKey by remember(currentSettings) { mutableStateOf(currentSettings.doNotStopOnManualKey) }
     var doNotShowProgressWindow by remember(currentSettings) { mutableStateOf(currentSettings.doNotShowProgressWindow) }
     var preStartDelayMs by remember(currentSettings) { mutableStateOf(currentSettings.preStartDelayMs.toInt()) }
+    var enterKeyBehavior by remember(currentSettings) { mutableStateOf(currentSettings.enterKeyBehavior) }
+    var defaultWindowsLayout by remember(currentSettings) { mutableStateOf(currentSettings.defaultWindowsLayout) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -177,7 +182,28 @@ fun OptionsDialog(
                         }
                     }
 
-                    // 3. General GroupBox (100% keyboard-only, zero mouse options)
+                    // 3. Messaging & Windows .rsmk Layout Compatibility
+                    WindowsGroupBox(title = "WhatsApp Enter & .rsmk Layout") {
+                        Text("Enter key in WhatsApp / Telegram:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        EnterKeyBehavior.entries.forEach { mode ->
+                            WindowsRadioButton(
+                                selected = enterKeyBehavior == mode,
+                                label = mode.label,
+                                onClick = { enterKeyBehavior = mode }
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("Windows .rsmk physical VK layout:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        WindowsKeyboardLayout.entries.forEach { layout ->
+                            WindowsRadioButton(
+                                selected = defaultWindowsLayout == layout,
+                                label = layout.label,
+                                onClick = { defaultWindowsLayout = layout }
+                            )
+                        }
+                    }
+
+                    // 4. General GroupBox (100% keyboard-only, zero mouse options)
                     WindowsGroupBox(title = "General") {
                         WindowsCheckbox(
                             checked = doNotStopOnManualKey,
@@ -218,7 +244,9 @@ fun OptionsDialog(
                                         recordDirectoryLabel = directoryLabel.ifBlank { "Documents/MouseAndKeyboardRecorder/Records" },
                                         doNotStopOnManualKey = doNotStopOnManualKey,
                                         doNotShowProgressWindow = doNotShowProgressWindow,
-                                        preStartDelayMs = preStartDelayMs.toLong()
+                                        preStartDelayMs = preStartDelayMs.toLong(),
+                                        enterKeyBehavior = enterKeyBehavior,
+                                        defaultWindowsLayout = defaultWindowsLayout
                                     )
                                 )
                             },

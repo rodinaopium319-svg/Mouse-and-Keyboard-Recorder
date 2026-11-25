@@ -16,6 +16,8 @@ import com.example.data.model.PlaybackStatus
 import com.example.data.model.RecorderStatus
 import com.example.data.model.RepeatMode
 import com.example.data.model.ShortcutAction
+import com.example.data.model.TimingMode
+import com.example.data.model.WindowsKeyboardLayout
 import com.example.service.FloatingOverlayService
 import com.example.service.KeyboardMacroAccessibilityService
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -290,9 +293,19 @@ class MacroEngine(
         return true
     }
 
-    fun inspectAndImportBytes(bytes: ByteArray, fileName: String): ImportFileOutcome {
+    fun inspectAndImportBytes(
+        bytes: ByteArray,
+        fileName: String,
+        keyboardLayout: WindowsKeyboardLayout = _playbackSettings.value.defaultWindowsLayout
+    ): ImportFileOutcome {
         val dir = _playbackSettings.value.recordDirectoryLabel
-        val outcome = RsmkCompatibilityAnalyzer.inspectAndParse(bytes, fileName, dir, repository)
+        val outcome = RsmkCompatibilityAnalyzer.inspectAndParse(
+            bytes = bytes,
+            fileName = fileName,
+            directoryLabel = dir,
+            repository = repository,
+            keyboardLayout = keyboardLayout
+        )
         when (outcome) {
             is ImportFileOutcome.AndroidRecordingImported -> {
                 val imported = outcome.recording
@@ -310,7 +323,7 @@ class MacroEngine(
                     repository.saveRecording(imported)
                     _selectedRecordingId.value = imported.id
                     _activeRecording.value = imported
-                    _statusText.value = "Imported Windows .rsmk v${rep.formatVersion}: ${imported.name} (${rep.convertedCommandCount} keys, ${rep.mouseOrNonKeyboardSkippedCount} mouse skipped)"
+                    _statusText.value = "Imported Windows .rsmk v${rep.formatVersion} (${rep.detectedKeyboardLayout.label}): ${imported.name} (${rep.convertedCommandCount} keys, ${rep.mouseOrNonKeyboardSkippedCount} mouse skipped)"
                 }
             }
             else -> Unit
@@ -318,13 +331,45 @@ class MacroEngine(
         return outcome
     }
 
+    fun remapExistingWindowsImport(
+        existingId: String,
+        rawBinaryBytes: ByteArray,
+        fileName: String,
+        keyboardLayout: WindowsKeyboardLayout
+    ): ImportFileOutcome.WindowsBinaryImported? {
+        if (rawBinaryBytes.isEmpty()) return null
+        val dir = _playbackSettings.value.recordDirectoryLabel
+        val parsed = WindowsRsmkBinaryParser.parse(
+            bytes = rawBinaryBytes,
+            fileName = fileName,
+            directoryLabel = dir,
+            keyboardLayout = keyboardLayout
+        )
+        if (parsed !is WindowsRsmkParseResult.Success) return null
+        val updatedRecording = parsed.recording.copy(id = existingId)
+        scope.launch {
+            repository.saveRecording(updatedRecording)
+            if (_selectedRecordingId.value == existingId || _activeRecording.value.id == existingId) {
+                _selectedRecordingId.value = existingId
+                _activeRecording.value = updatedRecording
+            }
+            _statusText.value = "Re-mapped '${updatedRecording.name}' using ${keyboardLayout.label} (${updatedRecording.commands.size} keys)"
+        }
+        return ImportFileOutcome.WindowsBinaryImported(
+            recording = updatedRecording,
+            report = parsed.report,
+            rawBinaryBytes = rawBinaryBytes
+        )
+    }
+
     fun exportActiveRecordingJson(): String {
         return repository.exportToJson(_activeRecording.value.copy(settings = _playbackSettings.value))
     }
 
-    fun exportActiveRecordingWindowsBinary(): WindowsRsmkExportResult {
+    fun exportActiveRecordingWindowsBinary(targetVersion: Int = 2): WindowsRsmkExportResult {
         return WindowsRsmkBinaryParser.exportToWindowsRsmkBytes(
-            _activeRecording.value.copy(settings = _playbackSettings.value)
+            recording = _activeRecording.value.copy(settings = _playbackSettings.value),
+            targetVersion = targetVersion
         )
     }
 
@@ -337,17 +382,81 @@ class MacroEngine(
         }
     }
 
+    fun updateTimingModeLive(mode: TimingMode) {
+        updateSettings { cur ->
+            if (mode == TimingMode.ORIGINAL_TIMING) {
+                cur.copy(
+                    timingMode = TimingMode.ORIGINAL_TIMING,
+                    customStepDelayMs = null,
+                    speedSliderPosition = 0.5f
+                )
+            } else {
+                val ms = (cur.customStepDelayMs ?: cur.sliderPositionToCustomMs(cur.speedSliderPosition)).coerceIn(0L, 60_000L)
+                cur.copy(
+                    timingMode = TimingMode.CUSTOM_SPEED,
+                    customStepDelayMs = ms,
+                    speedSliderPosition = cur.customMsToSliderPosition(ms)
+                )
+            }
+        }
+    }
+
     fun updateSpeedSliderLive(position: Float) {
-        updateSettings {
-            it.copy(
-                speedSliderPosition = position.coerceIn(0f, 1f),
-                customStepDelayMs = null
-            )
+        val clampedPos = position.coerceIn(0f, 1f)
+        updateSettings { cur ->
+            if (cur.timingMode == TimingMode.CUSTOM_SPEED || cur.customStepDelayMs != null) {
+                val snappedMs = cur.sliderPositionToCustomMs(clampedPos)
+                cur.copy(
+                    timingMode = TimingMode.CUSTOM_SPEED,
+                    speedSliderPosition = cur.customMsToSliderPosition(snappedMs),
+                    customStepDelayMs = snappedMs
+                )
+            } else {
+                cur.copy(
+                    timingMode = TimingMode.ORIGINAL_TIMING,
+                    speedSliderPosition = clampedPos,
+                    customStepDelayMs = null
+                )
+            }
         }
     }
 
     fun updateCustomSpeedMsLive(ms: Long?) {
-        updateSettings { it.copy(customStepDelayMs = ms?.coerceIn(5L, 5000L)) }
+        updateSettings { cur ->
+            if (ms == null) {
+                cur.copy(
+                    timingMode = TimingMode.ORIGINAL_TIMING,
+                    customStepDelayMs = null,
+                    speedSliderPosition = 0.5f
+                )
+            } else {
+                val safeMs = ms.coerceIn(0L, 60_000L)
+                cur.copy(
+                    timingMode = TimingMode.CUSTOM_SPEED,
+                    customStepDelayMs = safeMs,
+                    speedSliderPosition = cur.customMsToSliderPosition(safeMs)
+                )
+            }
+        }
+    }
+
+    fun updateSpeedRangeLive(minMs: Long, maxMs: Long, stepMs: Long) {
+        updateSettings { cur ->
+            val safeMin = minMs.coerceIn(0L, 10_000L)
+            val safeMax = maxMs.coerceIn(safeMin + 1L, 60_000L)
+            val safeStep = stepMs.coerceIn(1L, (safeMax - safeMin).coerceAtLeast(1L))
+            val updated = cur.copy(
+                speedMinMs = safeMin,
+                speedMaxMs = safeMax,
+                speedStepMs = safeStep
+            )
+            val activeMs = updated.customStepDelayMs
+            if (updated.timingMode == TimingMode.CUSTOM_SPEED && activeMs != null) {
+                updated.copy(speedSliderPosition = updated.customMsToSliderPosition(activeMs))
+            } else {
+                updated
+            }
+        }
     }
 
     // --- Recording Controls ---
@@ -631,21 +740,30 @@ class MacroEngine(
                     }
                     if (_playbackStatus.value != PlaybackStatus.PLAYING) return@launch
 
-                    // Read live speed settings on every step so speed changes apply immediately during playback!
+                    // Read live speed settings on every step so speed changes apply immediately during Play & Repeat!
                     val stepSettings = _playbackSettings.value
-                    val baseDelay = stepSettings.customStepDelayMs ?: cmd.delayBeforeMs
-                    val optimizedBase = if (stepSettings.optimizeSpeed && stepSettings.customStepDelayMs == null) {
-                        baseDelay.coerceAtMost(280L)
-                    } else {
-                        baseDelay
-                    }
-                    val scaledDelay = (optimizedBase / stepSettings.speedMultiplier()).toLong().coerceAtLeast(5L)
+                    val scaledDelay = stepSettings.computeStepDelayMs(cmd.delayBeforeMs)
 
                     if (!waitRespectingPauseAndCancel(scaledDelay)) return@launch
 
+                    // If previous Enter/Send just clicked Send in WhatsApp/Telegram, wait briefly
+                    // until the chat composer clears so the next message never merges onto the sent one.
+                    val acc = KeyboardMacroAccessibilityService.instance
+                    if (acc != null && !_isMainActivityForeground.value && cmd.type != KeyActionType.DELAY) {
+                        var waitClearLoops = 0
+                        while (acc.isWaitingForPostSendClear() && waitClearLoops < 15) {
+                            if (_playbackStatus.value != PlaybackStatus.PLAYING) break
+                            delay(15L)
+                            waitClearLoops++
+                        }
+                    }
+
                     _currentStepIndex.value = index
                     _statusText.value = "Playing #$iteration • Step ${index + 1}/${commands.size}: ${cmd.keyLabel} (${stepSettings.speedDisplayLabel()})"
-                    dispatchCommand(cmd)
+                    dispatchCommand(cmd, stepSettings)
+                    if (scaledDelay == 0L) {
+                        yield()
+                    }
                 }
 
                 // Delay between repeats if another iteration may follow
@@ -689,6 +807,13 @@ class MacroEngine(
     }
 
     private suspend fun waitRespectingPauseAndCancel(totalMs: Long): Boolean {
+        if (_playbackStatus.value == PlaybackStatus.IDLE) return false
+        while (_playbackStatus.value == PlaybackStatus.PAUSED) {
+            delay(40L)
+        }
+        if (totalMs <= 0L) {
+            return _playbackStatus.value != PlaybackStatus.IDLE
+        }
         var remaining = totalMs
         while (remaining > 0L) {
             if (_playbackStatus.value == PlaybackStatus.IDLE) return false
@@ -703,15 +828,12 @@ class MacroEngine(
         return _playbackStatus.value != PlaybackStatus.IDLE
     }
 
-    private fun dispatchCommand(cmd: KeyboardCommand) {
+    private fun dispatchCommand(cmd: KeyboardCommand, settings: MacroPlaybackSettings) {
         if (cmd.type == KeyActionType.DELAY) return
 
         val accService = KeyboardMacroAccessibilityService.instance
         val injectedExternally = if (accService != null && !_isMainActivityForeground.value) {
-            accService.executeCommand(cmd)
-        } else if (accService != null && _isMainActivityForeground.value) {
-            // Try accessibility if an external window/overlay has focus, otherwise fallback to in-app preview pad
-            false
+            accService.executeCommand(cmd, settings)
         } else {
             false
         }

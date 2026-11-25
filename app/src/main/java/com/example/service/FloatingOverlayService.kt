@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,8 +86,10 @@ import com.example.MacroRecorderApplication
 import com.example.MainActivity
 import com.example.R
 import com.example.data.model.FloatingMode
+import com.example.data.model.MacroPlaybackSettings
 import com.example.data.model.PlaybackStatus
 import com.example.data.model.RecorderStatus
+import com.example.data.model.TimingMode
 import com.example.ui.components.WindowsAppGlyph
 import com.example.ui.components.WindowsButton
 import com.example.ui.components.WindowsTrackBar
@@ -197,8 +200,13 @@ class FloatingOverlayService : Service() {
                         FloatingOverlayContent(
                             onDragBy = { dx, dy ->
                                 this@FloatingOverlayService.layoutParams?.let { params ->
-                                    params.x += dx.roundToInt()
-                                    params.y += dy.roundToInt()
+                                    val dm = resources.displayMetrics
+                                    val w = if (params.width > 0) params.width else (180 * dm.density).roundToInt()
+                                    val h = if (params.height > 0) params.height else (48 * dm.density).roundToInt()
+                                    val maxX = (dm.widthPixels - w).coerceAtLeast(0)
+                                    val maxY = (dm.heightPixels - h).coerceAtLeast(0)
+                                    params.x = (params.x + dx.roundToInt()).coerceIn(0, maxX)
+                                    params.y = (params.y + dy.roundToInt()).coerceIn(0, maxY)
                                     runCatching { windowManager.updateViewLayout(this, params) }
                                 }
                             },
@@ -262,6 +270,7 @@ class FloatingOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
             x = (20 * density).roundToInt()
             y = (110 * density).roundToInt()
         }
@@ -377,8 +386,7 @@ private fun FloatingOverlayContent(
             recorderStatus = recorderStatus,
             playbackStatus = playbackStatus,
             statusText = statusText,
-            speedSlider = settings.speedSliderPosition,
-            speedLabel = settings.speedDisplayLabel(),
+            settings = settings,
             captureText = captureText,
             onCaptureTextChange = { engine.updateInAppCaptureText(it) },
             onDragBy = onDragBy,
@@ -406,7 +414,9 @@ private fun FloatingOverlayContent(
                 }
             },
             onRepeat = { engine.startRepeat() },
-            onSpeedChange = { engine.updateSpeedSliderLive(it) }
+            onSpeedChange = { engine.updateSpeedSliderLive(it) },
+            onTimingModeChange = { engine.updateTimingModeLive(it) },
+            onCustomMsSelected = { engine.updateCustomSpeedMsLive(it) }
         )
     }
 }
@@ -555,8 +565,7 @@ private fun ExpandedFloatingWindow(
     recorderStatus: RecorderStatus,
     playbackStatus: PlaybackStatus,
     statusText: String,
-    speedSlider: Float,
-    speedLabel: String,
+    settings: MacroPlaybackSettings,
     captureText: String,
     onCaptureTextChange: (String) -> Unit,
     onDragBy: (Float, Float) -> Unit,
@@ -569,7 +578,9 @@ private fun ExpandedFloatingWindow(
     onStop: () -> Unit,
     onPlay: () -> Unit,
     onRepeat: () -> Unit,
-    onSpeedChange: (Float) -> Unit
+    onSpeedChange: (Float) -> Unit,
+    onTimingModeChange: (TimingMode) -> Unit,
+    onCustomMsSelected: (Long?) -> Unit
 ) {
     var inputPadActive by remember { mutableStateOf(false) }
 
@@ -739,24 +750,81 @@ private fun ExpandedFloatingWindow(
                         )
                     }
 
-                    // Live Speed Slider
+                    // Live Speed Slider & Timing Mode (updates Play & Repeat mid-run)
+                    val isCustom = settings.timingMode == TimingMode.CUSTOM_SPEED || settings.customStepDelayMs != null
+                    val (normMin, normMax, normStep) = settings.normalizedSpeedRange()
+                    val stepTicks = ((normMax - normMin) / normStep).toInt().coerceIn(2, 24)
+                    val midMs = (normMin + normMax) / 2L
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, WinPalette.GroupBoxBorder)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Repeat Speed", fontSize = 11.5.sp, color = WinPalette.TextPrimary)
-                            Text(speedLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = WinPalette.AccentBlue)
+                            Text("Speed Mode", fontSize = 11.5.sp, color = WinPalette.TextPrimary)
+                            Text(
+                                text = settings.speedDisplayLabel(),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = WinPalette.AccentBlue
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            WindowsButton(
+                                text = "Original",
+                                onClick = { onTimingModeChange(TimingMode.ORIGINAL_TIMING) },
+                                isPrimary = !isCustom,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f).height(26.dp)
+                            )
+                            WindowsButton(
+                                text = "Custom ms",
+                                onClick = { onTimingModeChange(TimingMode.CUSTOM_SPEED) },
+                                isPrimary = isCustom,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f).height(26.dp)
+                            )
                         }
                         WindowsTrackBar(
-                            value = speedSlider,
-                            onValueChange = onSpeedChange
+                            value = settings.speedSliderPosition,
+                            onValueChange = onSpeedChange,
+                            leftLabel = if (isCustom) "${normMin}ms" else "Slow",
+                            centerLabel = if (isCustom) "${midMs}ms" else "Normal",
+                            rightLabel = if (isCustom) "${normMax}ms" else "Fast",
+                            tickCount = if (isCustom) stepTicks else 10
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(0L, 5L, 10L, 20L, 50L).forEach { msPreset ->
+                                WindowsButton(
+                                    text = "${msPreset}ms",
+                                    onClick = { onCustomMsSelected(msPreset) },
+                                    isPrimary = isCustom && settings.effectiveCustomDelayMs() == msPreset,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(24.dp)
+                                )
+                            }
+                            WindowsButton(
+                                text = "Auto",
+                                onClick = { onCustomMsSelected(null) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.height(24.dp)
+                            )
+                        }
                     }
 
                     // Overlay Keyboard Capture Pad (toggles focusable flag cleanly)

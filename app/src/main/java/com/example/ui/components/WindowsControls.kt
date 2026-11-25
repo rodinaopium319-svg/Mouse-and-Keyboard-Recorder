@@ -533,9 +533,14 @@ fun WindowsTrackBar(
     value: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    testTag: String = ""
+    testTag: String = "",
+    leftLabel: String = "Slow",
+    centerLabel: String = "Normal",
+    rightLabel: String = "Fast",
+    tickCount: Int = 10
 ) {
     val clamped = value.coerceIn(0f, 1f)
+    val safeTicks = tickCount.coerceIn(2, 24)
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -565,10 +570,9 @@ fun WindowsTrackBar(
                 val usableWidth = (size.width - padPx * 2f).coerceAtLeast(1f)
                 val centerY = size.height / 2f
 
-                // Top & bottom tick marks (11 ticks matching Windows TrackBar)
-                val tickCount = 10
-                for (i in 0..tickCount) {
-                    val tx = padPx + (usableWidth * i / tickCount)
+                // Top & bottom tick marks matching Windows TrackBar
+                for (i in 0..safeTicks) {
+                    val tx = padPx + (usableWidth * i / safeTicks)
                     drawLine(
                         color = Color(0xFFB5B5B5),
                         start = Offset(tx, centerY - 12.dp.toPx()),
@@ -612,9 +616,9 @@ fun WindowsTrackBar(
                 .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Slow", fontSize = 12.sp, color = WinPalette.TextPrimary)
-            Text("Normal", fontSize = 12.sp, color = WinPalette.TextPrimary)
-            Text("Fast", fontSize = 12.sp, color = WinPalette.TextPrimary)
+            Text(leftLabel, fontSize = 11.5.sp, color = WinPalette.TextPrimary)
+            Text(centerLabel, fontSize = 11.5.sp, color = WinPalette.TextPrimary)
+            Text(rightLabel, fontSize = 11.5.sp, color = WinPalette.TextPrimary)
         }
     }
 }

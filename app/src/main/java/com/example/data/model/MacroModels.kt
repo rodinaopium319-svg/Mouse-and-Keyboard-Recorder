@@ -35,13 +35,29 @@ enum class DurationUnit(val label: String, val millisMultiplier: Long) {
     HOUR("hour", 3_600_000L)
 }
 
+enum class TimingMode {
+    ORIGINAL_TIMING,
+    CUSTOM_SPEED
+}
+
+enum class EnterKeyBehavior(val label: String) {
+    SEND_MESSAGE("Send Message (Shift+Enter = Newline)"),
+    INSERT_NEWLINE("Insert Newline (Ctrl+Enter = Send)")
+}
+
+enum class WindowsKeyboardLayout(val label: String) {
+    AUTO_DETECT("Auto Detect (AR / EN)"),
+    ARABIC_101("Arabic (101) — العربية"),
+    ENGLISH_US("English (US)")
+}
+
 @JsonClass(generateAdapter = true)
 data class MacroPlaybackSettings(
     val repeatMode: RepeatMode = RepeatMode.ONCE,
     val repeatCount: Int = 1,
     val repeatDurationValue: Int = 1,
     val repeatDurationUnit: DurationUnit = DurationUnit.MINUTE,
-    val optimizeSpeed: Boolean = true,
+    val optimizeSpeed: Boolean = false,
     val stopPlaybackWhenFinished: Boolean = true,
     val doNotActivateWindowWhenStopped: Boolean = false,
     val delayBetweenRepeatsEnabled: Boolean = false,
@@ -52,10 +68,23 @@ data class MacroPlaybackSettings(
     val preStartDelayMs: Long = 0L,
     val speedSliderPosition: Float = 0.5f,
     val customStepDelayMs: Long? = null,
+    val timingMode: TimingMode = TimingMode.ORIGINAL_TIMING,
+    val speedMinMs: Long = 0L,
+    val speedMaxMs: Long = 500L,
+    val speedStepMs: Long = 5L,
+    val enterKeyBehavior: EnterKeyBehavior = EnterKeyBehavior.SEND_MESSAGE,
+    val defaultWindowsLayout: WindowsKeyboardLayout = WindowsKeyboardLayout.AUTO_DETECT,
     val doNotStopOnManualKey: Boolean = false,
     val doNotShowProgressWindow: Boolean = false,
     val recordDirectoryLabel: String = "Documents/MouseAndKeyboardRecorder/Records"
 ) {
+    fun normalizedSpeedRange(): Triple<Long, Long, Long> {
+        val minMs = speedMinMs.coerceIn(0L, 10_000L)
+        val maxMs = speedMaxMs.coerceIn(minMs + 1L, 60_000L)
+        val stepMs = speedStepMs.coerceIn(1L, (maxMs - minMs).coerceAtLeast(1L))
+        return Triple(minMs, maxMs, stepMs)
+    }
+
     fun speedMultiplier(): Float {
         // 0.0 -> 0.25x (Slow), 0.5 -> 1.0x (Normal), 1.0 -> 4.0x (Fast)
         return if (speedSliderPosition <= 0.5f) {
@@ -65,13 +94,43 @@ data class MacroPlaybackSettings(
         }
     }
 
+    fun sliderPositionToCustomMs(position: Float): Long {
+        val (minMs, maxMs, stepMs) = normalizedSpeedRange()
+        val raw = minMs + ((maxMs - minMs) * position.coerceIn(0f, 1f))
+        val snappedSteps = kotlin.math.round((raw - minMs) / stepMs.toDouble()).toLong()
+        return (minMs + snappedSteps * stepMs).coerceIn(minMs, maxMs)
+    }
+
+    fun customMsToSliderPosition(ms: Long): Float {
+        val (minMs, maxMs, _) = normalizedSpeedRange()
+        val span = (maxMs - minMs).coerceAtLeast(1L).toFloat()
+        return ((ms.coerceIn(minMs, maxMs) - minMs).toFloat() / span).coerceIn(0f, 1f)
+    }
+
+    fun effectiveCustomDelayMs(): Long {
+        return (customStepDelayMs ?: sliderPositionToCustomMs(speedSliderPosition)).coerceIn(0L, 60_000L)
+    }
+
+    fun computeStepDelayMs(originalCmdDelayMs: Long): Long {
+        val safeOriginal = originalCmdDelayMs.coerceAtLeast(0L)
+        if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+            return effectiveCustomDelayMs()
+        }
+        val base = if (optimizeSpeed) safeOriginal.coerceAtMost(280L) else safeOriginal
+        val mult = speedMultiplier()
+        if (kotlin.math.abs(mult - 1.0f) < 0.01f) {
+            return base
+        }
+        return (base / mult).toLong().coerceAtLeast(0L)
+    }
+
     fun speedDisplayLabel(): String {
-        val custom = customStepDelayMs
-        return if (custom != null) {
-            "${custom}ms/step"
+        return if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+            val ms = effectiveCustomDelayMs()
+            if (ms == 0L) "0ms (Max OS Speed)" else "${ms}ms / step"
         } else {
             val pct = (speedMultiplier() * 100).toInt()
-            "${pct}%"
+            if (pct == 100) "Original (100%)" else "Original × ${pct}%"
         }
     }
 

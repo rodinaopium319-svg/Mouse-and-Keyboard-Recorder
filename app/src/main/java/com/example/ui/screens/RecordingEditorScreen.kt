@@ -356,7 +356,7 @@ fun RecordingEditorScreen(
                     Text("Set Delay for ${selectedIds.size} Selected Commands", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Delay (ms):", fontSize = 13.sp)
-                        WindowsNumericUpDown(value = batchDelay, onValueChange = { batchDelay = it }, range = 10..60000, width = 90.dp)
+                        WindowsNumericUpDown(value = batchDelay, onValueChange = { batchDelay = it }, range = 0..60000, width = 90.dp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WindowsButton("Apply", onClick = {
@@ -424,7 +424,7 @@ private fun CommandEditDialog(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Delay before command (ms):", fontSize = 12.5.sp)
-                    WindowsNumericUpDown(value = delayMs, onValueChange = { delayMs = it }, range = 10..60000, width = 88.dp)
+                    WindowsNumericUpDown(value = delayMs, onValueChange = { delayMs = it }, range = 0..60000, width = 88.dp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     WindowsButton(
@@ -458,7 +458,8 @@ private fun AddCommandDialog(
     var specialExpanded by remember { mutableStateOf(false) }
 
     val specialKeys = listOf(
-        Triple(KeyEvent.KEYCODE_ENTER, "Enter", "\n"),
+        Triple(KeyEvent.KEYCODE_ENTER, "Enter (Send)", "\n"),
+        Triple(KeyEvent.KEYCODE_ENTER, "Shift + Enter (Newline)", "\n"),
         Triple(KeyEvent.KEYCODE_SPACE, "Space", " "),
         Triple(KeyEvent.KEYCODE_TAB, "Tab", "\t"),
         Triple(KeyEvent.KEYCODE_DEL, "Backspace", ""),
@@ -531,7 +532,7 @@ private fun AddCommandDialog(
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Delay (ms):", fontSize = 12.5.sp)
-                    WindowsNumericUpDown(value = delayMs, onValueChange = { delayMs = it }, range = 10..60000, width = 88.dp)
+                    WindowsNumericUpDown(value = delayMs, onValueChange = { delayMs = it }, range = 0..60000, width = 88.dp)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -561,12 +562,14 @@ private fun AddCommandDialog(
                                 }
                                 KeyActionType.SPECIAL_KEY -> {
                                     val (code, lbl, txt) = specialKeys[selectedSpecialIdx]
+                                    val mods = if (lbl.startsWith("Shift +")) KeyboardKeyMapper.MOD_SHIFT else 0
                                     listOf(
                                         KeyboardCommand(
                                             type = KeyActionType.SPECIAL_KEY,
                                             keyCode = code,
                                             keyLabel = lbl,
                                             textValue = txt,
+                                            modifiers = mods,
                                             delayBeforeMs = delayMs.toLong()
                                         )
                                     )
