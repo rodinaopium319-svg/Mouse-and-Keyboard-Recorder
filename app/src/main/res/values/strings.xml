@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Mouse and Keyboard Recorder</string>
+    <string name="accessibility_service_label">Mouse and Keyboard Recorder Service</string>
+    <string name="accessibility_service_description">Enables keyboard macro playback into focused text fields and detects user-configured external USB OTG / Bluetooth keyboard hotkeys across apps. Does not capture passwords or sensitive fields.</string>
+    <string name="overlay_notification_channel_name">Floating Recorder Controls</string>
+    <string name="overlay_notification_title">Mouse and Keyboard Recorder Active</string>
+    <string name="overlay_notification_text">Floating window and keyboard macro controls are running.</string>
+</resources>

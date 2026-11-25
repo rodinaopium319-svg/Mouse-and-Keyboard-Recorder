@@ -1,0 +1,383 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.KeyEvent
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.FloatingMode
+import com.example.data.model.MacroRecording
+import com.example.data.model.PlaybackStatus
+import com.example.data.model.RecorderStatus
+import com.example.engine.EngineUiEvent
+import com.example.engine.ImportFileOutcome
+import com.example.ui.screens.MainRecorderScreen
+import com.example.ui.screens.OptionsDialog
+import com.example.ui.screens.RecordingEditorScreen
+import com.example.ui.screens.RenameRecordingDialog
+import com.example.ui.screens.ShortcutsSettingsScreen
+import com.example.ui.screens.SystemGuideDialog
+import com.example.ui.screens.WindowsRsmkCompatibilityDialog
+import com.example.ui.theme.MyApplicationTheme
+
+private enum class ActiveScreen {
+    MAIN,
+    EDITOR,
+    SHORTCUTS
+}
+
+class MainActivity : ComponentActivity() {
+
+    private var pendingWindowsRsmkState = mutableStateOf<ImportFileOutcome.WindowsNativeRsmkDetected?>(null)
+    private var showWindowsCompatDialogState = mutableStateOf(false)
+
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        MacroRecorderApplication.engine.refreshSystemPermissions()
+        if (Settings.canDrawOverlays(this)) {
+            MacroRecorderApplication.engine.setFloatingMode(FloatingMode.EXPANDED)
+        }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        requestOverlayOrStartFloating(FloatingMode.EXPANDED)
+    }
+
+    private val importDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        val fileName = resolveFileName(uri)
+        val bytes = runCatching {
+            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return@registerForActivityResult
+
+        when (val outcome = MacroRecorderApplication.engine.inspectAndImportBytes(bytes, fileName)) {
+            is ImportFileOutcome.AndroidRecordingImported -> {
+                Toast.makeText(
+                    this,
+                    "Imported '${outcome.recording.name}' (${outcome.recording.commands.size} keys)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            is ImportFileOutcome.WindowsNativeRsmkDetected -> {
+                pendingWindowsRsmkState.value = outcome
+                showWindowsCompatDialogState.value = true
+            }
+            is ImportFileOutcome.UnrecognizedFormat -> {
+                Toast.makeText(this, outcome.reason, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private val exportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val json = MacroRecorderApplication.engine.exportActiveRecordingJson()
+            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
+            Toast.makeText(this, "Recording exported (.rsmk)", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(this, "Export failed: ${it.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val engine = MacroRecorderApplication.engine
+
+        setContent {
+            MyApplicationTheme {
+                var currentScreen by remember { mutableStateOf(ActiveScreen.MAIN) }
+                var showOptionsDialog by remember { mutableStateOf(false) }
+                var showSystemGuideDialog by remember { mutableStateOf(false) }
+                var renamingRecording by remember { mutableStateOf<MacroRecording?>(null) }
+
+                val recordings by engine.recordings.collectAsStateWithLifecycle()
+                val selectedId by engine.selectedRecordingId.collectAsStateWithLifecycle()
+                val activeRecording by engine.activeRecording.collectAsStateWithLifecycle()
+                val settings by engine.playbackSettings.collectAsStateWithLifecycle()
+                val recorderStatus by engine.recorderStatus.collectAsStateWithLifecycle()
+                val playbackStatus by engine.playbackStatus.collectAsStateWithLifecycle()
+                val statusText by engine.statusText.collectAsStateWithLifecycle()
+                val shortcuts by engine.shortcutManager.bindings.collectAsStateWithLifecycle()
+                val connectedKeyboards by engine.shortcutManager.inputMonitor.connectedKeyboards.collectAsStateWithLifecycle()
+                val accessibilityConnected by engine.accessibilityConnected.collectAsStateWithLifecycle()
+                val overlayGranted by engine.overlayPermissionGranted.collectAsStateWithLifecycle()
+                val inAppCaptureText by engine.inAppCaptureText.collectAsStateWithLifecycle()
+                val inAppPlaybackPreviewText by engine.inAppPlaybackPreviewText.collectAsStateWithLifecycle()
+
+                val capturingAction by engine.shortcutManager.capturingAction.collectAsStateWithLifecycle()
+                val conflictWarning by engine.shortcutManager.conflictWarning.collectAsStateWithLifecycle()
+                val testerReport by engine.shortcutManager.testerReport.collectAsStateWithLifecycle()
+
+                LaunchedEffect(Unit) {
+                    engine.uiEvents.collect { event ->
+                        when (event) {
+                            is EngineUiEvent.ToastMessage -> {
+                                Toast.makeText(this@MainActivity, event.message, Toast.LENGTH_SHORT).show()
+                            }
+                            EngineUiEvent.RequestOverlayPermission -> {
+                                openOverlayPermissionSettings()
+                            }
+                            EngineUiEvent.OpenMainWindow -> {
+                                engine.openMainWindowFromService()
+                            }
+                        }
+                    }
+                }
+
+                when (currentScreen) {
+                    ActiveScreen.MAIN -> {
+                        MainRecorderScreen(
+                            recordings = recordings,
+                            selectedRecordingId = selectedId,
+                            activeRecording = activeRecording,
+                            settings = settings,
+                            recorderStatus = recorderStatus,
+                            playbackStatus = playbackStatus,
+                            statusText = statusText,
+                            shortcuts = shortcuts,
+                            connectedKeyboards = connectedKeyboards,
+                            accessibilityConnected = accessibilityConnected,
+                            overlayPermissionGranted = overlayGranted,
+                            inAppCaptureText = inAppCaptureText,
+                            inAppPlaybackPreviewText = inAppPlaybackPreviewText,
+                            onSelectRecording = { engine.selectRecording(it) },
+                            onCreateNew = { engine.createNewRecording() },
+                            onSaveRecording = { engine.saveActiveRecording() },
+                            onRenameRecording = { rec -> renamingRecording = rec },
+                            onDeleteRecording = { rec -> engine.deleteRecording(rec.id) },
+                            onImportRecording = {
+                                importDocumentLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*"))
+                            },
+                            onExportRecording = {
+                                val fileName = "${activeRecording.name.ifBlank { "macro" }}.rsmk"
+                                exportDocumentLauncher.launch(fileName)
+                            },
+                            onOpenEditor = { currentScreen = ActiveScreen.EDITOR },
+                            onOpenOptions = { showOptionsDialog = true },
+                            onOpenShortcuts = { currentScreen = ActiveScreen.SHORTCUTS },
+                            onOpenSystemGuide = { showSystemGuideDialog = true },
+                            onOpenAccessibilitySettings = { openAccessibilitySettings() },
+                            onOpenOverlaySettings = { openOverlayPermissionSettings() },
+                            onRecordToggle = {
+                                when (recorderStatus) {
+                                    RecorderStatus.IDLE -> engine.startRecording()
+                                    RecorderStatus.RECORDING -> engine.stopRecording()
+                                    RecorderStatus.RECORDING_PAUSED -> engine.resumeRecording()
+                                }
+                            },
+                            onPauseResumeRecord = {
+                                when (recorderStatus) {
+                                    RecorderStatus.RECORDING -> engine.pauseRecording()
+                                    RecorderStatus.RECORDING_PAUSED -> engine.resumeRecording()
+                                    RecorderStatus.IDLE -> Unit
+                                }
+                            },
+                            onStopAll = {
+                                if (recorderStatus != RecorderStatus.IDLE) engine.stopRecording()
+                                if (playbackStatus != PlaybackStatus.IDLE) engine.stopPlayback()
+                            },
+                            onPlayOnce = { engine.playOnce() },
+                            onPauseResumePlay = {
+                                when (playbackStatus) {
+                                    PlaybackStatus.PLAYING -> engine.pausePlayback()
+                                    PlaybackStatus.PAUSED -> engine.resumePlayback()
+                                    PlaybackStatus.IDLE -> Unit
+                                }
+                            },
+                            onRepeatClick = { engine.startRepeat() },
+                            onUpdateSettings = { transform -> engine.updateSettings(transform) },
+                            onUpdateSpeedSlider = { pos -> engine.updateSpeedSliderLive(pos) },
+                            onUpdateCustomSpeedMs = { ms -> engine.updateCustomSpeedMsLive(ms) },
+                            onOpenFloatingExpanded = { launchFloatingWithPermissionCheck(FloatingMode.EXPANDED) },
+                            onOpenFloatingMini = { launchFloatingWithPermissionCheck(FloatingMode.MINI) },
+                            onInAppCaptureTextChange = { text -> engine.updateInAppCaptureText(text) },
+                            onQuickSpecialKey = { code, label, txt, mods ->
+                                engine.recordQuickSpecialKey(code, label, txt, mods)
+                            },
+                            onClearInAppTests = { engine.clearInAppTests() },
+                            onExitApp = {
+                                engine.setFloatingMode(FloatingMode.HIDDEN)
+                                finish()
+                            }
+                        )
+                    }
+                    ActiveScreen.EDITOR -> {
+                        RecordingEditorScreen(
+                            recording = activeRecording,
+                            onUpdateCommands = { cmds -> engine.updateCommands(cmds) },
+                            onBack = { currentScreen = ActiveScreen.MAIN }
+                        )
+                    }
+                    ActiveScreen.SHORTCUTS -> {
+                        ShortcutsSettingsScreen(
+                            bindings = shortcuts,
+                            connectedKeyboards = connectedKeyboards,
+                            capturingAction = capturingAction,
+                            conflictWarning = conflictWarning,
+                            testerReport = testerReport,
+                            accessibilityConnected = accessibilityConnected,
+                            onRefreshDevices = { engine.shortcutManager.inputMonitor.refreshDevices() },
+                            onStartCapture = { action -> engine.shortcutManager.startCapturingFor(action) },
+                            onCancelCapture = { engine.shortcutManager.cancelCapturing() },
+                            onClearShortcut = { action -> engine.shortcutManager.clearShortcut(action) },
+                            onRestoreDefaults = { engine.shortcutManager.restoreDefaults() },
+                            onConfirmConflictOverwrite = { engine.shortcutManager.confirmOverwriteConflict() },
+                            onDismissConflict = { engine.shortcutManager.dismissConflict() },
+                            onTestExecuteAction = { action -> engine.executeShortcutAction(action) },
+                            onOpenAccessibilitySettings = { openAccessibilitySettings() },
+                            onBack = {
+                                engine.shortcutManager.cancelCapturing()
+                                currentScreen = ActiveScreen.MAIN
+                            }
+                        )
+                    }
+                }
+
+                if (showOptionsDialog) {
+                    OptionsDialog(
+                        currentSettings = settings,
+                        shortcuts = shortcuts,
+                        onDismiss = { showOptionsDialog = false },
+                        onSave = { updated ->
+                            engine.updateSettings { updated }
+                            showOptionsDialog = false
+                        },
+                        onOpenShortcutsManager = { currentScreen = ActiveScreen.SHORTCUTS }
+                    )
+                }
+
+                if (showSystemGuideDialog) {
+                    SystemGuideDialog(
+                        accessibilityConnected = accessibilityConnected,
+                        overlayPermissionGranted = overlayGranted,
+                        onOpenAccessibilitySettings = { openAccessibilitySettings() },
+                        onOpenOverlaySettings = { openOverlayPermissionSettings() },
+                        onDismiss = { showSystemGuideDialog = false }
+                    )
+                }
+
+                if (showWindowsCompatDialogState.value) {
+                    WindowsRsmkCompatibilityDialog(
+                        detectedFile = pendingWindowsRsmkState.value,
+                        onSelectSampleFile = {
+                            importDocumentLauncher.launch(arrayOf("*/*"))
+                        },
+                        onDismiss = {
+                            showWindowsCompatDialogState.value = false
+                            pendingWindowsRsmkState.value = null
+                        }
+                    )
+                }
+
+                renamingRecording?.let { rec ->
+                    RenameRecordingDialog(
+                        initialName = rec.name,
+                        onConfirm = { newName ->
+                            engine.renameRecording(rec.id, newName)
+                            renamingRecording = null
+                        },
+                        onDismiss = { renamingRecording = null }
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val engine = MacroRecorderApplication.engine
+        engine.setMainActivityForeground(true)
+        engine.refreshSystemPermissions()
+        engine.shortcutManager.inputMonitor.refreshDevices()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        MacroRecorderApplication.engine.setMainActivityForeground(false)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handled = MacroRecorderApplication.engine.handleKeyEvent(
+            event = event,
+            fromAccessibilityService = false
+        )
+        return if (handled) true else super.dispatchKeyEvent(event)
+    }
+
+    private fun resolveFileName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "recording.rsmk"
+    }
+
+    private fun launchFloatingWithPermissionCheck(mode: FloatingMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        requestOverlayOrStartFloating(mode)
+    }
+
+    private fun requestOverlayOrStartFloating(mode: FloatingMode) {
+        if (!Settings.canDrawOverlays(this)) {
+            openOverlayPermissionSettings()
+            return
+        }
+        MacroRecorderApplication.engine.setFloatingMode(mode)
+    }
+
+    private fun openOverlayPermissionSettings() {
+        Toast.makeText(
+            this,
+            "Please allow 'Display over other apps' for Floating Window",
+            Toast.LENGTH_LONG
+        ).show()
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        overlayPermissionLauncher.launch(intent)
+    }
+
+    private fun openAccessibilitySettings() {
+        Toast.makeText(
+            this,
+            "Enable 'Mouse and Keyboard Recorder Service' in Accessibility",
+            Toast.LENGTH_LONG
+        ).show()
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+}

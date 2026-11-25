@@ -1,0 +1,35 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+object WinPalette {
+    val TitleBarBg = Color(0xFFFFFFFF)
+    val TitleBarText = Color(0xFF1A1A1A)
+    val TitleBarIconBlue = Color(0xFF2B6CB0)
+    val MenuBarBg = Color(0xFFFFFFFF)
+    val MenuBorder = Color(0xFFE0E0E0)
+    val ClientBg = Color(0xFFF0F0F0)
+    val GroupBoxBorder = Color(0xFFD5D5D5)
+    val ButtonBg = Color(0xFFE1E1E1)
+    val ButtonHoverBg = Color(0xFFE5F1FB)
+    val ButtonPressedBg = Color(0xFFCCE4F7)
+    val ButtonBorder = Color(0xFFADADAD)
+    val AccentBlue = Color(0xFF0078D7)
+    val AccentBlueDark = Color(0xFF005499)
+    val InputBg = Color(0xFFFFFFFF)
+    val InputBorder = Color(0xFFABADB3)
+    val InputBorderFocused = Color(0xFF0078D7)
+    val TableHeaderBg = Color(0xFFF5F5F5)
+    val TableHeaderBorder = Color(0xFFD9D9D9)
+    val TableOuterBorder = Color(0xFF828790)
+    val TextPrimary = Color(0xFF111111)
+    val TextSecondary = Color(0xFF444444)
+    val TextDisabled = Color(0xFF8C8C8C)
+    val RecordRed = Color(0xFFC62828)
+    val PlayGreen = Color(0xFF1E7E34)
+    val PauseAmber = Color(0xFFB26A00)
+    val WarningBg = Color(0xFFFFF8E1)
+    val WarningBorder = Color(0xFFFFB300)
+    val SuccessBg = Color(0xFFE8F5E9)
+    val SuccessBorder = Color(0xFF43A047)
+}

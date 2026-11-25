@@ -1,0 +1,6 @@
+{
+  "name": "Mouse and Keyboard Recorder",
+  "description": "Windows-inspired Android keyboard macro recorder, editor, automated playback engine, floating overlay, and OTG/Bluetooth external keyboard hotkey manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
