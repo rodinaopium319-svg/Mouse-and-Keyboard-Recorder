@@ -1,0 +1,142 @@
+name: Android CI - Build APK
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test & Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+
+      - name: Install Android SDK Platform 36 & Build Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle Wrapper is executable & debug.keystore exists
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+          else
+            echo "gradlew missing, generating wrapper..."
+            gradle wrapper --gradle-version 9.3.1
+            chmod +x ./gradlew
+          fi
+
+          if [ ! -f "./debug.keystore" ]; then
+            echo "debug.keystore not found; generating standard debug keystore..."
+            keytool -genkeypair -v \
+              -keystore ./debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run Unit Tests (:app:testDebugUnitTest)
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK (:app:assembleDebug)
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Verify Debug APK output
+        id: verify_debug
+        run: |
+          ls -lh app/build/outputs/apk/debug/
+          APK_FILE=$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "No Debug APK generated!"
+            exit 1
+          fi
+          echo "debug_apk=$APK_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK Artifact
+        id: upload_debug_apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: MouseAndKeyboardRecorder-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check Release Signing Secrets
+        id: release_check
+        env:
+          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not configured. Skipping signed Release build."
+          fi
+
+      - name: Decode Release Keystore & Build Signed Release APK
+        if: steps.release_check.outputs.enabled == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_TMP="${{ runner.temp }}/release-upload.jks"
+          echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_TMP"
+          KEYSTORE_PATH="$KEYSTORE_TMP" ./gradlew :app:assembleRelease --no-daemon
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Cleanup temporary Release Keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release-upload.jks" ./debug.keystore
+
+      - name: Upload Signed Release APK Artifact
+        id: upload_release_apk
+        if: steps.release_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MouseAndKeyboardRecorder-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Build & APK Download Summary
+        if: always()
+        run: |
+          {
+            echo "## Android Build Summary"
+            echo ""
+            echo "- **Debug APK Artifact URL**: ${{ steps.upload_debug_apk.outputs.artifact-url }}"
+            echo "- **Actions Run URL**: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            if [ "${{ steps.release_check.outputs.enabled }}" = "true" ]; then
+              echo "- **Release APK Artifact URL**: ${{ steps.upload_release_apk.outputs.artifact-url }}"
+            else
+              echo "- **Release APK**: Skipped (add \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\` GitHub Secrets with alias \`upload\` to enable signed Release APKs)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

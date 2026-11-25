@@ -15,4 +15,7 @@
 .cxx
 local.properties
 .env
-debug.keystore
+.build-outputs/
+*.keystore
+*.jks
+!gradle/wrapper/gradle-wrapper.jar
