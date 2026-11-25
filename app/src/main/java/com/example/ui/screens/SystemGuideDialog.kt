@@ -145,6 +145,9 @@ fun WindowsRsmkCompatibilityDialog(
     onSelectSampleFile: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+    var copiedBanner by remember { mutableStateOf(false) }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = WinPalette.ClientBg,
@@ -159,7 +162,7 @@ fun WindowsRsmkCompatibilityDialog(
                         .padding(start = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Windows .rsmk Binary Compatibility", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("Windows .rsmk Binary Inspector", fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Box(
                         modifier = Modifier.size(34.dp).clickable(onClick = onDismiss),
                         contentAlignment = Alignment.Center
@@ -174,18 +177,23 @@ fun WindowsRsmkCompatibilityDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (detectedFile != null) {
-                        WindowsGroupBox(title = "Detected Native Windows .rsmk File") {
+                        WindowsGroupBox(title = "Read-Only File Analysis (Original Unmodified)") {
                             Text(
                                 text = "File: ${detectedFile.fileName} (${detectedFile.byteSize} bytes)",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = WinPalette.AccentBlue
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Text("Header Hex (first 32 bytes):", fontSize = 11.sp, color = WinPalette.TextSecondary)
                             Text(
-                                text = detectedFile.hexHeader,
-                                fontSize = 10.5.sp,
+                                text = "Structure: ${detectedFile.structuralHint}",
+                                fontSize = 11.5.sp,
+                                color = WinPalette.TextPrimary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text("Hex Dump (up to 2KB):", fontSize = 11.sp, color = WinPalette.TextSecondary)
+                            Text(
+                                text = detectedFile.fullHexDump.ifEmpty { detectedFile.hexHeader },
+                                fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = WinPalette.TextPrimary,
                                 modifier = Modifier
@@ -194,27 +202,33 @@ fun WindowsRsmkCompatibilityDialog(
                                     .border(1.dp, WinPalette.InputBorder)
                                     .padding(6.dp)
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Text("ASCII Preview:", fontSize = 11.sp, color = WinPalette.TextSecondary)
-                            Text(
-                                text = detectedFile.printableSample,
-                                fontSize = 10.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = WinPalette.TextPrimary,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Color.White)
-                                    .border(1.dp, WinPalette.InputBorder)
-                                    .padding(6.dp)
-                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                WindowsButton(
+                                    text = if (copiedBanner) "Copied Hex Report!" else "Copy Hex Report",
+                                    onClick = {
+                                        val report = buildString {
+                                            appendLine("File: ${detectedFile.fileName}")
+                                            appendLine("Size: ${detectedFile.byteSize} bytes")
+                                            appendLine("Hint: ${detectedFile.structuralHint}")
+                                            appendLine(detectedFile.fullHexDump)
+                                        }
+                                        clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(report))
+                                        copiedBanner = true
+                                    }
+                                )
+                            }
                         }
                     }
 
-                    WindowsGroupBox(title = "Format Status (No Guessing Policy)") {
+                    WindowsGroupBox(title = "Unrecognized Binary Variant (No Guessing)") {
                         Text(
-                            text = "RobotSoft's native Windows .rsmk format is a closed, undocumented proprietary binary format.\n\n" +
-                                "• Android Recordings (.json / Android .rsmk): Fully supported for Import, Edit, Playback, and Export without data loss.\n" +
-                                "• Native Windows .rsmk Binary Parser & Exporter: To implement exact, verified binary decoding (stripping mouse events and extracting Windows virtual key codes + millisecond delays) and binary export back to Windows, please upload a real sample .rsmk file created on Windows (e.g. typing 'abc' + Enter).",
+                            text = "This file is not a recognized RobotSoft .rsmk v2 binary, Android JSON, ZIP archive, Base64 .txt, or HEX dump. " +
+                                "No fake extension-only conversion was performed and your original file was not altered.\n\n" +
+                                "• You can import raw .rsmk v2 files, .zip archives containing .rsmk, Base64-encoded .txt files, or HEX text dumps.",
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             color = WinPalette.TextPrimary
@@ -225,8 +239,95 @@ fun WindowsRsmkCompatibilityDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                     ) {
-                        WindowsButton("Inspect .rsmk File...", onClick = onSelectSampleFile)
+                        WindowsButton("Import Another...", onClick = onSelectSampleFile)
                         WindowsButton("Close", onClick = onDismiss, isPrimary = true, modifier = Modifier.width(86.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WindowsRsmkImportSuccessDialog(
+    imported: ImportFileOutcome.WindowsBinaryImported,
+    onOpenEditor: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val report = imported.report
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = WinPalette.ClientBg,
+            border = BorderStroke(1.dp, WinPalette.TableOuterBorder)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .background(WinPalette.TitleBarBg)
+                        .padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Windows .rsmk Imported (Read-Only)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier.size(34.dp).clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, "Close", modifier = Modifier.size(15.dp))
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    WindowsGroupBox(title = "Binary Analysis Summary") {
+                        val containerText = report.sourceContainer ?: "Direct Binary .rsmk"
+                        val durationSec = "%.2f".format(report.totalOriginalDurationMs / 1000.0)
+                        Text(
+                            text = "Recording: ${imported.recording.name}\n" +
+                                "Source: $containerText (${report.fileName})\n" +
+                                "Format: RobotSoft RSMK Binary v${report.formatVersion} (${report.actualByteSize} bytes)\n" +
+                                "Raw Binary Records: ${report.totalRawRecords} (KeyDown=${report.keyDownCount}, KeyUp=${report.keyUpCount})\n" +
+                                "Converted Keyboard Commands: ${report.convertedCommandCount} (Shortcuts=${report.shortcutCount})\n" +
+                                "Mouse / Non-Keyboard Events Ignored: ${report.mouseOrNonKeyboardSkippedCount}\n" +
+                                "Original Timeline Duration Preserved: ${durationSec}s (${report.totalOriginalDurationMs} ms)",
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = WinPalette.TextPrimary
+                        )
+                        if (report.unmappedVirtualKeys.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            val unmappedList = report.unmappedVirtualKeys.joinToString(", ") { "0x${it.toString(16).uppercase()}" }
+                            Text(
+                                text = "Unmapped Windows VK codes skipped: $unmappedList",
+                                fontSize = 11.sp,
+                                color = WinPalette.RecordRed
+                            )
+                        }
+                    }
+
+                    WindowsGroupBox(title = "Compatibility & Integrity") {
+                        Text(
+                            text = "• Source file contents were parsed in memory without modifying the original file.\n" +
+                                "• You can now edit commands, adjust speed/repeat settings, or play back on Android.",
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = WinPalette.TextSecondary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    ) {
+                        WindowsButton("Edit Commands", onClick = {
+                            onDismiss()
+                            onOpenEditor()
+                        })
+                        WindowsButton("Ready / OK", onClick = onDismiss, isPrimary = true)
                     }
                 }
             }

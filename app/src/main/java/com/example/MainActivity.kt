@@ -34,6 +34,7 @@ import com.example.ui.screens.RenameRecordingDialog
 import com.example.ui.screens.ShortcutsSettingsScreen
 import com.example.ui.screens.SystemGuideDialog
 import com.example.ui.screens.WindowsRsmkCompatibilityDialog
+import com.example.ui.screens.WindowsRsmkImportSuccessDialog
 import com.example.ui.theme.MyApplicationTheme
 
 private enum class ActiveScreen {
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingWindowsRsmkState = mutableStateOf<ImportFileOutcome.WindowsNativeRsmkDetected?>(null)
     private var showWindowsCompatDialogState = mutableStateOf(false)
+    private var importedWindowsResultState = mutableStateOf<ImportFileOutcome.WindowsBinaryImported?>(null)
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -79,6 +81,14 @@ class MainActivity : ComponentActivity() {
                     Toast.LENGTH_SHORT
                 ).show()
             }
+            is ImportFileOutcome.WindowsBinaryImported -> {
+                importedWindowsResultState.value = outcome
+                Toast.makeText(
+                    this,
+                    "Imported Windows .rsmk '${outcome.recording.name}' (${outcome.report.convertedCommandCount} keys)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
             is ImportFileOutcome.WindowsNativeRsmkDetected -> {
                 pendingWindowsRsmkState.value = outcome
                 showWindowsCompatDialogState.value = true
@@ -96,9 +106,26 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val json = MacroRecorderApplication.engine.exportActiveRecordingJson()
             contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
-            Toast.makeText(this, "Recording exported (.rsmk)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Recording exported (.rsmk JSON)", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(this, "Export failed: ${it.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val exportWindowsBinaryLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val res = MacroRecorderApplication.engine.exportActiveRecordingWindowsBinary()
+            contentResolver.openOutputStream(uri)?.use { it.write(res.bytes) }
+            Toast.makeText(
+                this,
+                "Exported Windows .rsmk v2 (${res.exportedCommandCount} keys, ${res.bytes.size} bytes)",
+                Toast.LENGTH_LONG
+            ).show()
+        }.onFailure {
+            Toast.makeText(this, "Binary export failed: ${it.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -175,6 +202,10 @@ class MainActivity : ComponentActivity() {
                             onExportRecording = {
                                 val fileName = "${activeRecording.name.ifBlank { "macro" }}.rsmk"
                                 exportDocumentLauncher.launch(fileName)
+                            },
+                            onExportWindowsBinary = {
+                                val fileName = "${activeRecording.name.ifBlank { "macro" }}_win.rsmk"
+                                exportWindowsBinaryLauncher.launch(fileName)
                             },
                             onOpenEditor = { currentScreen = ActiveScreen.EDITOR },
                             onOpenOptions = { showOptionsDialog = true },
@@ -290,6 +321,14 @@ class MainActivity : ComponentActivity() {
                             showWindowsCompatDialogState.value = false
                             pendingWindowsRsmkState.value = null
                         }
+                    )
+                }
+
+                importedWindowsResultState.value?.let { imported ->
+                    WindowsRsmkImportSuccessDialog(
+                        imported = imported,
+                        onOpenEditor = { currentScreen = ActiveScreen.EDITOR },
+                        onDismiss = { importedWindowsResultState.value = null }
                     )
                 }
 

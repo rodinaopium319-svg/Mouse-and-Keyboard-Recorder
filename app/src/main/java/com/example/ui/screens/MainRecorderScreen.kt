@@ -99,6 +99,7 @@ fun MainRecorderScreen(
     onDeleteRecording: (MacroRecording) -> Unit,
     onImportRecording: () -> Unit,
     onExportRecording: () -> Unit,
+    onExportWindowsBinary: () -> Unit,
     onOpenEditor: () -> Unit,
     onOpenOptions: () -> Unit,
     onOpenShortcuts: () -> Unit,
@@ -174,14 +175,17 @@ fun MainRecorderScreen(
                     openMenu = null; onDeleteRecording(activeRecording)
                 })
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text("Import Recording (Auto-Detect .rsmk / .json)...", fontSize = 13.sp) }, onClick = {
+                DropdownMenuItem(text = { Text("Import Recording (.rsmk / .zip / Base64 / .hex / .json)...", fontSize = 13.sp) }, onClick = {
                     openMenu = null; onImportRecording()
                 })
-                DropdownMenuItem(text = { Text("Import Windows Recording (.rsmk)...", fontSize = 13.sp) }, onClick = {
+                DropdownMenuItem(text = { Text("Import Windows Recording (.rsmk / .zip / .txt)...", fontSize = 13.sp) }, onClick = {
                     openMenu = null; onImportRecording()
                 })
                 DropdownMenuItem(text = { Text("Export Android Recording (.rsmk / .json)...", fontSize = 13.sp) }, onClick = {
                     openMenu = null; onExportRecording()
+                })
+                DropdownMenuItem(text = { Text("Export Windows Binary (.rsmk v2)...", fontSize = 13.sp) }, onClick = {
+                    openMenu = null; onExportWindowsBinary()
                 })
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text("Exit", fontSize = 13.sp) }, onClick = {

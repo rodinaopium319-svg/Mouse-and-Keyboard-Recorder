@@ -293,20 +293,39 @@ class MacroEngine(
     fun inspectAndImportBytes(bytes: ByteArray, fileName: String): ImportFileOutcome {
         val dir = _playbackSettings.value.recordDirectoryLabel
         val outcome = RsmkCompatibilityAnalyzer.inspectAndParse(bytes, fileName, dir, repository)
-        if (outcome is ImportFileOutcome.AndroidRecordingImported) {
-            val imported = outcome.recording
-            scope.launch {
-                repository.saveRecording(imported)
-                _selectedRecordingId.value = imported.id
-                _activeRecording.value = imported
-                _statusText.value = "Imported Android Recording: ${imported.name} (${imported.commands.size} commands)"
+        when (outcome) {
+            is ImportFileOutcome.AndroidRecordingImported -> {
+                val imported = outcome.recording
+                scope.launch {
+                    repository.saveRecording(imported)
+                    _selectedRecordingId.value = imported.id
+                    _activeRecording.value = imported
+                    _statusText.value = "Imported Android Recording: ${imported.name} (${imported.commands.size} commands)"
+                }
             }
+            is ImportFileOutcome.WindowsBinaryImported -> {
+                val imported = outcome.recording
+                val rep = outcome.report
+                scope.launch {
+                    repository.saveRecording(imported)
+                    _selectedRecordingId.value = imported.id
+                    _activeRecording.value = imported
+                    _statusText.value = "Imported Windows .rsmk v${rep.formatVersion}: ${imported.name} (${rep.convertedCommandCount} keys, ${rep.mouseOrNonKeyboardSkippedCount} mouse skipped)"
+                }
+            }
+            else -> Unit
         }
         return outcome
     }
 
     fun exportActiveRecordingJson(): String {
         return repository.exportToJson(_activeRecording.value.copy(settings = _playbackSettings.value))
+    }
+
+    fun exportActiveRecordingWindowsBinary(): WindowsRsmkExportResult {
+        return WindowsRsmkBinaryParser.exportToWindowsRsmkBytes(
+            _activeRecording.value.copy(settings = _playbackSettings.value)
+        )
     }
 
     fun updateSettings(transform: (MacroPlaybackSettings) -> MacroPlaybackSettings) {
