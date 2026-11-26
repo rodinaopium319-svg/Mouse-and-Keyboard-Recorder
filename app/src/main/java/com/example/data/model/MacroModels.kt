@@ -77,7 +77,6 @@ data class MacroPlaybackSettings(
     val defaultWindowsLayout: WindowsKeyboardLayout = WindowsKeyboardLayout.AUTO_DETECT,
     val doNotStopOnManualKey: Boolean = false,
     val doNotShowProgressWindow: Boolean = false,
-    val smartBatchText: Boolean = true,
     val recordDirectoryLabel: String = "Documents/MouseAndKeyboardRecorder/Records"
 ) {
     fun normalizedSpeedRange(): Triple<Long, Long, Long> {
@@ -165,31 +164,10 @@ data class MacroPlaybackSettings(
     fun speedDisplayLabel(): String {
         return if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
             val ms = effectiveCustomDelayMs()
-            if (ms == 0L) "0ms (Max OS Speed)" else "${ms}ms / step"
+            if (ms == 0L) "0ms (Max OS Speed)" else "${ms}ms / key"
         } else {
             val label = formatMultiplierLabel()
             if (label == "1X") "1X (Tasker Ref Speed)" else "$label Speed"
-        }
-    }
-
-    fun effectiveMaxBatchChars(): Int {
-        if (!smartBatchText) return 1
-        if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
-            val ms = effectiveCustomDelayMs()
-            return when {
-                ms <= 5L -> 200
-                ms <= 20L -> 48
-                ms <= 50L -> 12
-                else -> 1
-            }
-        }
-        val mult = speedMultiplier()
-        return when {
-            mult < 1.5f -> 1
-            mult < 5.0f -> 4
-            mult < 15.0f -> 16
-            mult < 30.0f -> 48
-            else -> 200
         }
     }
 
@@ -214,7 +192,12 @@ data class PlaybackBenchmarkMetrics(
     val actualAchievedMultiplierX: Float = 0f,
     val completedCommands: Int = 0,
     val totalCommands: Int = 0,
-    val dispatchedBatches: Int = 0,
+    val messagesSentCount: Int = 0,
+    val avgMsPerKey: Float = 0f,
+    val graphemeUnitsExecuted: Int = 0,
+    val imeCallCount: Int = 0,
+    val accessibilityCallCount: Int = 0,
+    val stoppedReason: String? = null,
     val executionPathLabel: String = "Idle",
     val isRunning: Boolean = false,
     val lastPassTimestampMs: Long = 0L

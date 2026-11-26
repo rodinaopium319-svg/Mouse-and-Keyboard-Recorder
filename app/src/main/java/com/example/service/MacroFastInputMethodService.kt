@@ -2,37 +2,45 @@ package com.example.service
 
 import android.content.ComponentName
 import android.content.Context
-import android.graphics.Color
 import android.inputmethodservice.InputMethodService
-import android.os.Build
 import android.provider.Settings
 import android.text.InputType
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 import com.example.MacroRecorderApplication
-import com.example.data.model.EnterKeyBehavior
-import com.example.data.model.KeyActionType
 import com.example.data.model.KeyboardCommand
 import com.example.data.model.MacroPlaybackSettings
-import com.example.engine.KeyboardKeyMapper
+import com.example.engine.ImeTextTarget
+import com.example.engine.InputConnectionTextTarget
+import com.example.engine.LiveAccessibilityEventBridge
+import com.example.engine.RsmkEditorSendHandler
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Lightweight high-speed InputMethodService paired with AccessibilityService.
- * When active as the current keyboard, macro text runs directly through
- * InputConnection.commitText(batch, 1) — eliminating Accessibility ACTION_SET_TEXT
- * full-buffer IPC overhead and physically preventing placeholder leakage.
+ * Headless / Zero-UI high-speed InputMethodService paired with RSMKFastTypingEngine.
+ *
+ * - Renders ZERO visual UI, ZERO buttons (no Switch Keyboard / Float bar), and reserves ZERO
+ *   screen insets so WhatsApp/Telegram composers remain completely unobstructed.
+ * - Exposes a field-locked InputConnectionTextTarget for per-grapheme commitText(grapheme, 1)
+ *   execution, while preserving real key events for Shortcuts / KeyDown / KeyUp and delegating
+ *   external Send-button UI interactions cleanly via AccessibilityEventBridge.
  */
 class MacroFastInputMethodService : InputMethodService() {
 
-    private var statusLabelView: TextView? = null
+    @Volatile
+    private var cachedPasswordSession: Boolean = false
+
+    private val editorSessionToken = AtomicLong(1L)
+
+    private val textTarget: ImeTextTarget by lazy {
+        InputConnectionTextTarget(
+            inputConnectionProvider = { currentInputConnection },
+            editorInfoProvider = { currentInputEditorInfo },
+            sessionTokenProvider = { editorSessionToken.get() }
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -45,211 +53,76 @@ class MacroFastInputMethodService : InputMethodService() {
         if (instance === this) {
             instance = null
         }
+        cachedPasswordSession = false
         MacroRecorderApplication.engine.refreshSystemPermissions()
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
 
+    override fun onEvaluateInputViewShown(): Boolean = false
+
+    override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean = false
+
+    override fun onCreateCandidatesView(): View? = null
+
+    override fun onCreateInputView(): View {
+        // Fallback zero-size invisible stub in case an OEM ROM invokes onCreateInputView().
+        return View(this).apply {
+            visibility = View.GONE
+            layoutParams = ViewGroup.LayoutParams(0, 0)
+        }
+    }
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        outInsets.contentTopInsets = outInsets.visibleTopInsets
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.setEmpty()
+    }
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        MacroRecorderApplication.engine.refreshSystemPermissions()
-        updateBarLabel()
+        editorSessionToken.incrementAndGet()
+        cachedPasswordSession = attribute != null && isPasswordEditor(attribute)
+        MacroRecorderApplication.engine.refreshImeActiveFast(true)
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        editorSessionToken.incrementAndGet()
+        cachedPasswordSession = info != null && isPasswordEditor(info)
+        MacroRecorderApplication.engine.refreshImeActiveFast(true)
     }
 
     override fun onFinishInput() {
         super.onFinishInput()
-        MacroRecorderApplication.engine.refreshSystemPermissions()
-    }
-
-    override fun onCreateInputView(): View {
-        val density = resources.displayMetrics.density
-        val padH = (10 * density).toInt()
-        val padV = (6 * density).toInt()
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#F0F0F0"))
-            setPadding(padH, padV, padH, padV)
-        }
-
-        val label = TextView(this).apply {
-            text = "Fast Macro IME Active (AR/EN)"
-            setTextColor(Color.parseColor("#111827"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        statusLabelView = label
-
-        val btnSwitch = Button(this).apply {
-            text = "Switch Keyboard"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setOnClickListener {
-                val switched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    switchToPreviousInputMethod()
-                } else {
-                    false
-                }
-                if (!switched) {
-                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                    imm?.showInputMethodPicker()
-                }
-            }
-        }
-
-        val btnFloat = Button(this).apply {
-            text = "Float"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setOnClickListener {
-                MacroRecorderApplication.engine.openMainWindowFromService()
-            }
-        }
-
-        root.addView(label)
-        root.addView(btnFloat)
-        root.addView(btnSwitch)
-        return root
-    }
-
-    private fun updateBarLabel() {
-        val label = statusLabelView ?: return
-        val activeRec = MacroRecorderApplication.engine.activeRecording.value
-        val speedLbl = MacroRecorderApplication.engine.playbackSettings.value.speedDisplayLabel()
-        label.post {
-            label.text = "Fast IME: ${activeRec.name} ($speedLbl)"
-        }
+        cachedPasswordSession = false
+        editorSessionToken.incrementAndGet()
     }
 
     fun isInputConnectionReady(): Boolean {
-        val ic = currentInputConnection ?: return false
+        if (cachedPasswordSession) return false
         val info = currentInputEditorInfo
         if (info != null && isPasswordEditor(info)) return false
-        return ic != null
+        return currentInputConnection != null
     }
 
-    fun commitTextBatch(text: String): Boolean {
-        if (text.isEmpty()) return true
-        val info = currentInputEditorInfo
-        if (info != null && isPasswordEditor(info)) return false
-        val ic = currentInputConnection ?: return false
-        return ic.commitText(text, 1)
+    fun getActiveTextTarget(): ImeTextTarget? {
+        return if (currentInputConnection != null) textTarget else null
     }
 
-    fun executeCommand(
+    fun executeSingleCommand(
         cmd: KeyboardCommand,
         settings: MacroPlaybackSettings,
         accessibilityService: KeyboardMacroAccessibilityService?
     ): Boolean {
-        val info = currentInputEditorInfo
-        if (info != null && isPasswordEditor(info)) return false
-        val ic = currentInputConnection ?: return false
-
-        return when (cmd.type) {
-            KeyActionType.TEXT_CHAR -> ic.commitText(cmd.textValue, 1)
-            KeyActionType.SPECIAL_KEY -> executeSpecialKey(ic, info, cmd, settings, accessibilityService)
-            KeyActionType.SHORTCUT -> executeShortcut(ic, info, cmd, accessibilityService)
-            KeyActionType.DELAY -> true
+        val target = getActiveTextTarget() ?: return false
+        val accBridge = if (accessibilityService != null) {
+            LiveAccessibilityEventBridge { accessibilityService }
+        } else {
+            null
         }
-    }
-
-    private fun executeSpecialKey(
-        ic: InputConnection,
-        info: EditorInfo?,
-        cmd: KeyboardCommand,
-        settings: MacroPlaybackSettings,
-        accessibilityService: KeyboardMacroAccessibilityService?
-    ): Boolean {
-        return when (cmd.keyCode) {
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                val hasShift = (cmd.modifiers and KeyboardKeyMapper.MOD_SHIFT) != 0
-                val hasCtrl = (cmd.modifiers and KeyboardKeyMapper.MOD_CTRL) != 0
-                val shouldSend = when (settings.enterKeyBehavior) {
-                    EnterKeyBehavior.SEND_MESSAGE -> !hasShift
-                    EnterKeyBehavior.INSERT_NEWLINE -> hasCtrl
-                }
-                if (!shouldSend) {
-                    ic.commitText("\n", 1)
-                } else {
-                    dispatchSendOrEnter(ic, info, accessibilityService)
-                }
-            }
-            KeyEvent.KEYCODE_SPACE -> ic.commitText(" ", 1)
-            KeyEvent.KEYCODE_TAB -> ic.commitText("\t", 1)
-            KeyEvent.KEYCODE_DEL -> {
-                val selected = ic.getSelectedText(0)
-                if (!selected.isNullOrEmpty()) {
-                    ic.commitText("", 1)
-                } else {
-                    ic.deleteSurroundingText(1, 0) || sendDownUpKey(ic, KeyEvent.KEYCODE_DEL)
-                }
-            }
-            KeyEvent.KEYCODE_FORWARD_DEL -> {
-                val selected = ic.getSelectedText(0)
-                if (!selected.isNullOrEmpty()) {
-                    ic.commitText("", 1)
-                } else {
-                    ic.deleteSurroundingText(0, 1) || sendDownUpKey(ic, KeyEvent.KEYCODE_FORWARD_DEL)
-                }
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_MOVE_HOME,
-            KeyEvent.KEYCODE_MOVE_END -> sendDownUpKey(ic, cmd.keyCode)
-            KeyEvent.KEYCODE_ESCAPE -> accessibilityService?.performBackAction() ?: sendDownUpKey(ic, KeyEvent.KEYCODE_ESCAPE)
-            else -> true
-        }
-    }
-
-    private fun executeShortcut(
-        ic: InputConnection,
-        info: EditorInfo?,
-        cmd: KeyboardCommand,
-        accessibilityService: KeyboardMacroAccessibilityService?
-    ): Boolean {
-        val hasCtrl = (cmd.modifiers and KeyboardKeyMapper.MOD_CTRL) != 0
-        if (!hasCtrl) return false
-        return when (cmd.keyCode) {
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
-                dispatchSendOrEnter(ic, info, accessibilityService)
-            KeyEvent.KEYCODE_A -> ic.performContextMenuAction(android.R.id.selectAll)
-            KeyEvent.KEYCODE_C -> ic.performContextMenuAction(android.R.id.copy)
-            KeyEvent.KEYCODE_V -> ic.performContextMenuAction(android.R.id.paste)
-            KeyEvent.KEYCODE_X -> ic.performContextMenuAction(android.R.id.cut)
-            else -> false
-        }
-    }
-
-    private fun dispatchSendOrEnter(
-        ic: InputConnection,
-        info: EditorInfo?,
-        accessibilityService: KeyboardMacroAccessibilityService?
-    ): Boolean {
-        // 1. Prefer Accessibility verified Send button click in chat composers (WhatsApp/Telegram)
-        if (accessibilityService != null && accessibilityService.dispatchSendOrImeEnterFromExternal()) {
-            return true
-        }
-        // 2. Fallback to IME Editor Action
-        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
-        if (action == EditorInfo.IME_ACTION_SEND ||
-            action == EditorInfo.IME_ACTION_GO ||
-            action == EditorInfo.IME_ACTION_SEARCH ||
-            action == EditorInfo.IME_ACTION_DONE
-        ) {
-            if (ic.performEditorAction(action)) return true
-        }
-        if (ic.performEditorAction(EditorInfo.IME_ACTION_SEND)) return true
-        return sendDownUpKey(ic, KeyEvent.KEYCODE_ENTER)
-    }
-
-    private fun sendDownUpKey(ic: InputConnection, keyCode: Int): Boolean {
-        val now = android.os.SystemClock.uptimeMillis()
-        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
-        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)
-        return ic.sendKeyEvent(down) && ic.sendKeyEvent(up)
+        return RsmkEditorSendHandler.dispatchGeneralCommandOnIme(cmd, settings, target, accBridge).success
     }
 
     private fun isPasswordEditor(info: EditorInfo): Boolean {

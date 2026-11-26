@@ -121,7 +121,7 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
 
     fun isWaitingForPostSendClear(): Boolean {
         val pkg = pendingClearPackage ?: return false
-        if (System.currentTimeMillis() - pendingClearTimestampMs > 250L) {
+        if (System.currentTimeMillis() - pendingClearTimestampMs > 60L) {
             clearPendingSendState()
             return false
         }
@@ -149,13 +149,6 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
     }
 
     fun performBackAction(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-
-    fun insertBatchText(text: String): Boolean {
-        if (text.isEmpty()) return true
-        val focusedNode = getValidFocusedInputNode() ?: return false
-        if (focusedNode.isPassword) return false
-        return insertTextIntoNode(focusedNode, text)
-    }
 
     fun dispatchSendOrImeEnterFromExternal(): Boolean {
         val focusedNode = getValidFocusedInputNode() ?: return false

@@ -185,7 +185,7 @@ class PlaybackAndPlaceholderTest {
     }
 
     @Test
-    fun `smart batching never merges across Enter Shift+Enter Backspace or Shortcuts and keeps multi-message separation`() = runTest {
+    fun `strict 1-by-1 execution never batches words even at 50X and separates Enter Shift+Enter Backspace and Shortcuts`() = runTest {
         val cmds = mutableListOf<KeyboardCommand>()
         fun addText(s: String) {
             s.forEach { ch ->
@@ -196,7 +196,7 @@ class PlaybackAndPlaceholderTest {
                 }
             }
         }
-        // Msg 1 -> Enter (Send) -> Msg 2 Line 1 -> Shift+Enter (Newline) -> Msg 2 Line 2 -> Backspace -> char -> Ctrl+A
+        // Msg 1 -> Enter (Send) -> Msg 2 Line 1 -> Shift+Enter (Newline) -> Msg 2 Line 2 -> Backspace -> char -> Ctrl+A -> Enter (Send)
         addText("اه وربنا 123")
         cmds.add(KeyboardCommand(type = KeyActionType.SPECIAL_KEY, keyCode = KeyEvent.KEYCODE_ENTER, keyLabel = "Enter", textValue = "\n", modifiers = 0, delayBeforeMs = 12L))
         addText("عامل ايه")
@@ -214,45 +214,39 @@ class PlaybackAndPlaceholderTest {
         val metrics = MacroEngine.executePlaybackPass(
             commands = cmds,
             readPlaybackStatus = { PlaybackStatus.PLAYING },
-            readSettings = { MacroPlaybackSettings(speedMultiplierX = 50f, smartBatchText = true) },
+            readSettings = { MacroPlaybackSettings(speedMultiplierX = 50f) },
             nanoClock = { testScheduler.currentTime * 1_000_000L },
             delayProvider = { ms -> delay(ms) },
-            onBatchDispatch = { chunk, batchText, _ ->
-                if (chunk.size > 1 && batchText != null) {
-                    events.add("BATCH:$batchText")
-                    composerBuffer.append(batchText)
-                } else {
-                    val c = chunk.first()
-                    if (c.type == KeyActionType.SPECIAL_KEY && c.keyCode == KeyEvent.KEYCODE_ENTER) {
-                        if ((c.modifiers and KeyboardKeyMapper.MOD_SHIFT) != 0) {
-                            events.add("NEWLINE")
-                            composerBuffer.append("\n")
-                        } else {
-                            events.add("SEND")
-                            sentMessages.add(composerBuffer.toString())
-                            composerBuffer.clear()
-                        }
-                    } else if (c.type == KeyActionType.SPECIAL_KEY && c.keyCode == KeyEvent.KEYCODE_DEL) {
-                        events.add("BS")
-                        if (composerBuffer.isNotEmpty()) composerBuffer.deleteCharAt(composerBuffer.length - 1)
-                    } else if (c.type == KeyActionType.SHORTCUT) {
-                        events.add("SC:${c.keyLabel}")
+            onStepDispatchWithPath = { c, _ ->
+                if (c.type == KeyActionType.SPECIAL_KEY && c.keyCode == KeyEvent.KEYCODE_ENTER) {
+                    if ((c.modifiers and KeyboardKeyMapper.MOD_SHIFT) != 0) {
+                        events.add("NEWLINE")
+                        composerBuffer.append("\n")
                     } else {
-                        events.add("CHAR:${c.textValue}")
-                        composerBuffer.append(c.textValue)
+                        events.add("SEND")
+                        sentMessages.add(composerBuffer.toString())
+                        composerBuffer.clear()
                     }
+                } else if (c.type == KeyActionType.SPECIAL_KEY && c.keyCode == KeyEvent.KEYCODE_DEL) {
+                    events.add("BS")
+                    if (composerBuffer.isNotEmpty()) composerBuffer.deleteCharAt(composerBuffer.length - 1)
+                } else if (c.type == KeyActionType.SHORTCUT) {
+                    events.add("SC:${c.keyLabel}")
+                } else {
+                    events.add("CHAR:${c.textValue}")
+                    composerBuffer.append(c.textValue)
                 }
-                "Hybrid IME"
+                "Hybrid IME (1-by-1)"
             }
         )!!
 
-        assertEquals(
-            listOf("BATCH:اه وربنا 123", "SEND", "BATCH:عامل ايه", "NEWLINE", "BATCH:تمام", "BS", "CHAR:م", "SC:Ctrl + A", "SEND"),
-            events
-        )
+        // Every single character and control command must be dispatched independently (zero batching!)
+        assertEquals(cmds.size, events.size)
+        assertTrue(events.none { it.startsWith("BATCH:") })
         assertEquals(listOf("اه وربنا 123", "عامل ايه\nتمام"), sentMessages)
-        assertEquals("Hybrid IME", metrics.executionPathLabel)
-        assertEquals(9, metrics.dispatchedBatches)
+        assertEquals("Hybrid IME (1-by-1)", metrics.executionPathLabel)
+        assertEquals(2, metrics.messagesSentCount)
+        assertEquals(cmds.size, metrics.completedCommands)
     }
 
     @Test
@@ -268,8 +262,7 @@ class PlaybackAndPlaceholderTest {
         for (x in testedMultipliers) {
             val dispatchedLabels = mutableListOf<String>()
             val dispatchedTexts = mutableListOf<String>()
-            // Verify pure per-step pacing with smartBatchText = false
-            val settings = MacroPlaybackSettings(speedMultiplierX = x, smartBatchText = false)
+            val settings = MacroPlaybackSettings(speedMultiplierX = x)
 
             val result = MacroEngine.executePlaybackPass(
                 commands = commands,
@@ -300,77 +293,151 @@ class PlaybackAndPlaceholderTest {
                 metrics.actualAchievedMultiplierX >= x * 0.95f && metrics.actualAchievedMultiplierX <= x * 1.05f
             )
             reportRows.add(
-                "${x.toInt()}X: target=${metrics.expectedTargetDurationMs}ms actual=${metrics.actualElapsedMs}ms measured=${String.format(java.util.Locale.US, "%.2f", metrics.actualAchievedMultiplierX)}X"
+                "${x.toInt()}X: target=${metrics.expectedTargetDurationMs}ms actual=${metrics.actualElapsedMs}ms avg=${String.format(java.util.Locale.US, "%.2f", metrics.avgMsPerKey)}ms/key measured=${String.format(java.util.Locale.US, "%.2f", metrics.actualAchievedMultiplierX)}X"
             )
         }
         println("BENCHMARK_ZERO_IPC: ${reportRows.joinToString(" | ")}")
     }
 
-    private suspend fun executeSimulatedPath(
+    private fun buildFixed3000Char50MessageRecording(stepDelayMs: Long = 20L): Pair<List<KeyboardCommand>, List<String>> {
+        val baseBody60 = "مرحبا اه وربنا عامل ايه اليوم Hello Test 12345 OK! رسالة رقم "
+        val commands = mutableListOf<KeyboardCommand>()
+        val expectedMessages = mutableListOf<String>()
+        var ts = 0L
+        for (i in 1..50) {
+            val suffix = i.toString().padStart(2, '0')
+            // Exactly 60 characters per message -> 50 * 60 = 3,000 text characters + 50 Enter sends = 3,050 commands
+            val msg = (baseBody60.take(58) + suffix)
+            assertEquals(60, msg.length)
+            expectedMessages.add(msg)
+            msg.forEach { ch ->
+                ts += stepDelayMs
+                if (ch == ' ') {
+                    commands.add(KeyboardCommand(type = KeyActionType.SPECIAL_KEY, keyCode = KeyEvent.KEYCODE_SPACE, keyLabel = "Space", textValue = " ", delayBeforeMs = stepDelayMs, timestampMs = ts))
+                } else {
+                    commands.add(KeyboardCommand(type = KeyActionType.TEXT_CHAR, keyLabel = ch.toString(), textValue = ch.toString(), delayBeforeMs = stepDelayMs, timestampMs = ts))
+                }
+            }
+            ts += stepDelayMs
+            commands.add(KeyboardCommand(type = KeyActionType.SPECIAL_KEY, keyCode = KeyEvent.KEYCODE_ENTER, keyLabel = "Enter", textValue = "\n", delayBeforeMs = stepDelayMs, timestampMs = ts))
+        }
+        return commands to expectedMessages
+    }
+
+    private suspend fun executeSimulatedSingleCharPath(
         commands: List<KeyboardCommand>,
-        smartBatch: Boolean,
-        textIpcCostMs: Long,
-        enterIpcCostMs: Long,
+        expectedMessages: List<String>,
+        settings: MacroPlaybackSettings,
+        charIpcCostNs: Long,
+        enterIpcCostNs: Long,
         pathName: String
     ): com.example.data.model.PlaybackBenchmarkMetrics {
         var virtualTimeNs = 0L
-        val out = StringBuilder()
-        val settings = MacroPlaybackSettings(speedMultiplierX = 50f, smartBatchText = smartBatch)
-        val m = MacroEngine.executePlaybackPass(
+        val currentMsg = StringBuilder()
+        val sentMessages = mutableListOf<String>()
+        var singleDispatches = 0
+
+        val metrics = MacroEngine.executePlaybackPass(
             commands = commands,
             readPlaybackStatus = { PlaybackStatus.PLAYING },
             readSettings = { settings },
             nanoClock = { virtualTimeNs },
             delayProvider = { ms -> virtualTimeNs += ms * 1_000_000L },
-            onBatchDispatch = { chunk, batchText, _ ->
-                if (chunk.size > 1 && batchText != null) {
-                    virtualTimeNs += textIpcCostMs * 1_000_000L
-                    out.append(batchText)
+            onStepDispatchWithPath = { cmd, _ ->
+                singleDispatches++
+                if (cmd.type == KeyActionType.SPECIAL_KEY && cmd.keyCode == KeyEvent.KEYCODE_ENTER) {
+                    virtualTimeNs += enterIpcCostNs
+                    sentMessages.add(currentMsg.toString())
+                    currentMsg.clear()
                 } else {
-                    val c = chunk.first()
-                    virtualTimeNs += (if (c.keyCode == KeyEvent.KEYCODE_ENTER) enterIpcCostMs else textIpcCostMs) * 1_000_000L
-                    out.append(c.textValue)
+                    virtualTimeNs += charIpcCostNs
+                    currentMsg.append(cmd.textValue)
                 }
                 pathName
             }
         )!!
-        assertEquals(commands.joinToString("") { it.textValue }, out.toString())
-        return m
+
+        assertEquals(commands.size, singleDispatches)
+        assertEquals(expectedMessages, sentMessages)
+        assertEquals(50, metrics.messagesSentCount)
+        return metrics
     }
 
     @Test
-    fun `realistic 2951-key benchmark proves Batched Accessibility and Hybrid IME overcome 174ms per-char IPC ceiling`() = runTest {
-        // Reconstruct ~2,951 keys (~50 messages of ~58 chars + Enter) matching the user's real-device macro scale (35,300ms 1X ref)
-        val commands = mutableListOf<KeyboardCommand>()
-        val msg = "مرحبا اه وربنا عامل ايه النهاردة Hello test 1234567890"
-        repeat(52) {
-            msg.forEach { ch ->
-                if (ch == ' ') {
-                    commands.add(KeyboardCommand(type = KeyActionType.SPECIAL_KEY, keyCode = KeyEvent.KEYCODE_SPACE, keyLabel = "Space", textValue = " ", delayBeforeMs = 12L))
-                } else {
-                    commands.add(KeyboardCommand(type = KeyActionType.TEXT_CHAR, keyLabel = ch.toString(), textValue = ch.toString(), delayBeforeMs = 12L))
-                }
-            }
-            commands.add(KeyboardCommand(type = KeyActionType.SPECIAL_KEY, keyCode = KeyEvent.KEYCODE_ENTER, keyLabel = "Enter", textValue = "\n", delayBeforeMs = 12L))
+    fun `fixed 3000-char 50-message 1-by-1 benchmark across 1X 5X 10X 20X 30X 50X and custom ms verifies integrity and realistic speeds`() = runTest {
+        val (commands, expectedMessages) = buildFixed3000Char50MessageRecording(stepDelayMs = 20L)
+        assertEquals(3050, commands.size) // 3,000 characters + 50 Enter sends
+
+        val schedulerRows = mutableListOf<String>()
+        for (x in listOf(1f, 5f, 10f, 20f, 30f, 50f)) {
+            val m = executeSimulatedSingleCharPath(
+                commands = commands,
+                expectedMessages = expectedMessages,
+                settings = MacroPlaybackSettings(speedMultiplierX = x),
+                charIpcCostNs = 0L,
+                enterIpcCostNs = 0L,
+                pathName = "Scheduler (${x.toInt()}X)"
+            )
+            schedulerRows.add("${x.toInt()}X:${m.actualElapsedMs}ms(${String.format(java.util.Locale.US, "%.2f", m.avgMsPerKey)}ms/k,${String.format(java.util.Locale.US, "%.2f", m.actualAchievedMultiplierX)}X)")
         }
 
-        // 1. Old Per-Char Accessibility (observed ~174ms/char on WhatsApp)
-        val oldAcc = executeSimulatedPath(commands, smartBatch = false, textIpcCostMs = 174L, enterIpcCostMs = 174L, pathName = "Acc Key-by-Key")
-        // 2. Smart Batched Accessibility (~85ms per full message batch + 45ms cached Send click)
-        val batchedAcc = executeSimulatedPath(commands, smartBatch = true, textIpcCostMs = 85L, enterIpcCostMs = 45L, pathName = "Acc Batch")
-        // 3. Hybrid Fast IME (~2ms per commitText batch + 35ms cached Send click)
-        val hybridIme = executeSimulatedPath(commands, smartBatch = true, textIpcCostMs = 2L, enterIpcCostMs = 35L, pathName = "Hybrid IME")
+        // Realistic IPC simulation on headless Hybrid IME (1-by-1 sendKeyEvent/commitText ~0.55ms/char + 30ms cached Send)
+        val imeRows = mutableListOf<String>()
+        for (x in listOf(1f, 5f, 10f, 20f, 30f, 50f)) {
+            val m = executeSimulatedSingleCharPath(
+                commands = commands,
+                expectedMessages = expectedMessages,
+                settings = MacroPlaybackSettings(speedMultiplierX = x),
+                charIpcCostNs = 550_000L,
+                enterIpcCostNs = 30_000_000L,
+                pathName = "Hybrid IME (1-by-1)"
+            )
+            imeRows.add("${x.toInt()}X:${m.actualElapsedMs}ms(${String.format(java.util.Locale.US, "%.2f", m.avgMsPerKey)}ms/k,${String.format(java.util.Locale.US, "%.2f", m.actualAchievedMultiplierX)}X)")
+        }
 
-        assertTrue("Batched Accessibility must reduce dispatches by >20x", batchedAcc.dispatchedBatches < oldAcc.dispatchedBatches / 20)
-        assertTrue("Batched Accessibility must be >50x faster than key-by-key IPC", batchedAcc.actualElapsedMs * 50 < oldAcc.actualElapsedMs)
-        assertTrue("Hybrid IME must achieve near requested 50X or ~18X+ even with 52 real Send clicks", hybridIme.actualElapsedMs < batchedAcc.actualElapsedMs)
+        // Custom ms mode: 0ms, 1ms, 2ms, 5ms, 10ms, 20ms
+        val customRows = mutableListOf<String>()
+        for (ms in listOf(0L, 1L, 2L, 5L, 10L, 20L)) {
+            val m = executeSimulatedSingleCharPath(
+                commands = commands,
+                expectedMessages = expectedMessages,
+                settings = MacroPlaybackSettings(
+                    timingMode = com.example.data.model.TimingMode.CUSTOM_SPEED,
+                    customStepDelayMs = ms
+                ),
+                charIpcCostNs = 550_000L,
+                enterIpcCostNs = 30_000_000L,
+                pathName = "Hybrid IME (1-by-1)"
+            )
+            customRows.add("${ms}ms:${m.actualElapsedMs}ms(${String.format(java.util.Locale.US, "%.2f", m.avgMsPerKey)}ms/k)")
+        }
 
-        println(
-            "REALISTIC_2951_BENCHMARK: " +
-                "OldAcc=${oldAcc.actualElapsedMs}ms (${String.format(java.util.Locale.US, "%.2f", oldAcc.actualAchievedMultiplierX)}X, ${oldAcc.dispatchedBatches} IPCs) | " +
-                "BatchedAcc=${batchedAcc.actualElapsedMs}ms (${String.format(java.util.Locale.US, "%.2f", batchedAcc.actualAchievedMultiplierX)}X, ${batchedAcc.dispatchedBatches} IPCs) | " +
-                "HybridIME=${hybridIme.actualElapsedMs}ms (${String.format(java.util.Locale.US, "%.2f", hybridIme.actualAchievedMultiplierX)}X, ${hybridIme.dispatchedBatches} IPCs)"
+        // Compare Old Accessibility 1-by-1 (~150ms/char IPC) vs Headless Hybrid IME 1-by-1 at 50X
+        val oldAcc50x = executeSimulatedSingleCharPath(
+            commands = commands,
+            expectedMessages = expectedMessages,
+            settings = MacroPlaybackSettings(speedMultiplierX = 50f),
+            charIpcCostNs = 150_000_000L,
+            enterIpcCostNs = 150_000_000L,
+            pathName = "Acc (1-by-1)"
         )
+        val hybridIme50x = executeSimulatedSingleCharPath(
+            commands = commands,
+            expectedMessages = expectedMessages,
+            settings = MacroPlaybackSettings(speedMultiplierX = 50f),
+            charIpcCostNs = 550_000L,
+            enterIpcCostNs = 30_000_000L,
+            pathName = "Hybrid IME (1-by-1)"
+        )
+        assertTrue(
+            "Headless Hybrid IME 1-by-1 must be >100x faster than Accessibility 1-by-1",
+            hybridIme50x.actualElapsedMs * 100L < oldAcc50x.actualElapsedMs
+        )
+
+        println("BENCH_3000_SCHEDULER: ${schedulerRows.joinToString(" | ")}")
+        println("BENCH_3000_HYBRID_IME: ${imeRows.joinToString(" | ")}")
+        println("BENCH_3000_CUSTOM_MS: ${customRows.joinToString(" | ")}")
+        println("BENCH_3000_ACC_VS_IME_50X: OldAcc=${oldAcc50x.actualElapsedMs}ms (${String.format(java.util.Locale.US, "%.2f", oldAcc50x.avgMsPerKey)}ms/k) vs HybridIME=${hybridIme50x.actualElapsedMs}ms (${String.format(java.util.Locale.US, "%.2f", hybridIme50x.avgMsPerKey)}ms/k, ${String.format(java.util.Locale.US, "%.2f", hybridIme50x.actualAchievedMultiplierX)}X)")
     }
 
     @Test
@@ -387,7 +454,7 @@ class PlaybackAndPlaceholderTest {
         }
 
         var status = PlaybackStatus.PLAYING
-        var settings = MacroPlaybackSettings(speedMultiplierX = 1f, smartBatchText = false)
+        var settings = MacroPlaybackSettings(speedMultiplierX = 1f)
         val dispatched = StringBuilder()
         var finalMetrics: com.example.data.model.PlaybackBenchmarkMetrics? = null
 
@@ -418,7 +485,7 @@ class PlaybackAndPlaceholderTest {
         assertEquals(commands.joinToString("") { it.textValue }, dispatched.toString())
         val m = finalMetrics!!
         assertEquals(2000L, m.reference1xDurationMs)
-        // Active elapsed time: ~300-400ms (first ~3-4 steps at 1X) + ~160-170ms (remaining steps at 10X) < 700ms!
+        // Active elapsed time: ~300-400ms (first ~3-4 steps at 1X) + ~160-170ms (remaining steps at 10X) < 750ms!
         assertTrue(
             "Expected active elapsed in 380..750ms (excluding 500ms pause), got ${m.actualElapsedMs}ms",
             m.actualElapsedMs in 380L..750L

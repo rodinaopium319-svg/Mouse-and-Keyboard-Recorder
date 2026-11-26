@@ -826,7 +826,7 @@ private fun ExpandedFloatingWindow(
                                     )
                                 }
                             } else {
-                                listOf(0L, 5L, 10L, 20L, 50L).forEach { msPreset ->
+                                listOf(0L, 1L, 2L, 5L, 10L, 20L, 50L).forEach { msPreset ->
                                     WindowsButton(
                                         text = "${msPreset}ms",
                                         onClick = { onCustomMsSelected(msPreset) },
@@ -843,20 +843,34 @@ private fun ExpandedFloatingWindow(
                                 )
                             }
                         }
-                        if (!isCustom && (benchmarkMetrics.isRunning || benchmarkMetrics.lastPassTimestampMs > 0L)) {
-                            val reqLbl = settings.formatMultiplierLabel(benchmarkMetrics.requestedMultiplierX)
-                            val measLbl = if (benchmarkMetrics.actualAchievedMultiplierX > 0f) {
-                                String.format(java.util.Locale.US, "%.2fX", benchmarkMetrics.actualAchievedMultiplierX)
+                        if (benchmarkMetrics.isRunning || benchmarkMetrics.lastPassTimestampMs > 0L) {
+                            val reqLbl = if (isCustom) {
+                                settings.speedDisplayLabel()
+                            } else {
+                                settings.formatMultiplierLabel(benchmarkMetrics.requestedMultiplierX)
+                            }
+                            val measLbl = if (benchmarkMetrics.actualAchievedMultiplierX > 0f || benchmarkMetrics.avgMsPerKey > 0f) {
+                                String.format(java.util.Locale.US, "%.2fX (%.2fms/k)", benchmarkMetrics.actualAchievedMultiplierX, benchmarkMetrics.avgMsPerKey)
                             } else {
                                 "—"
                             }
                             Text(
-                                text = "Req $reqLbl • Meas $measLbl [${benchmarkMetrics.executionPathLabel}] (${benchmarkMetrics.actualElapsedMs}ms)",
+                                text = "Req $reqLbl • Meas $measLbl [${benchmarkMetrics.executionPathLabel}] • Gr:${benchmarkMetrics.graphemeUnitsExecuted} IME:${benchmarkMetrics.imeCallCount} Acc:${benchmarkMetrics.accessibilityCallCount} (${benchmarkMetrics.actualElapsedMs}ms)",
                                 fontSize = 10.sp,
                                 color = WinPalette.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            benchmarkMetrics.stoppedReason?.let { stopMsg ->
+                                Text(
+                                    text = stopMsg,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WinPalette.RecordRed,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 

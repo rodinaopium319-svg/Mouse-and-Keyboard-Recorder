@@ -1,0 +1,4735 @@
+ABDO AUTO-TYPER — ENGINE SOURCE PACKAGE
+========================================
+
+Purpose:
+This text package contains the original source files most directly related to
+the old Arabic SwiftKey Auto Typer project's automatic typing engine, timing,
+IME implementation, grapheme handling, and message-send behavior.
+
+IMPORTANT FOR THE RECEIVING AI:
+- Treat the source below as reference implementation from the OLD project.
+- Do not copy the old app wholesale and do not replace the NEW project's architecture.
+- First analyze how the old engine schedules and injects individual characters,
+  handles milliseconds, pauses/resumes, Unicode grapheme clusters, and message sending.
+- Then compare it with the current Mouse and Keyboard Recorder project's engine.
+- Propose a minimal, compatible port of only the useful engine logic.
+- Preserve RSMK V1/V2 event semantics, KeyDown/KeyUp, modifiers, Enter/Shift+Enter,
+  USB OTG, recording, floating overlay, Mini Mode, and existing features.
+- Do not claim performance improvements without measuring actual elapsed time.
+- The old project source does not prove a particular real-device speed.
+
+FILE INDEX
+----------
+01. app/src/main/java/com/example/autotyper/AutoTyperEngine.kt
+02. app/src/main/java/com/example/autotyper/AutoTyperState.kt
+03. app/src/main/java/com/example/autotyper/GraphemeClusterer.kt
+04. app/src/main/java/com/example/autotyper/EditorSendHandler.kt
+05. app/src/main/java/com/example/data/SpeedManager.kt
+06. app/src/main/java/com/example/data/ScriptSplitter.kt
+07. app/src/main/java/com/example/data/AppModels.kt
+08. app/src/main/java/com/example/keyboard/SwiftKeyAutoTyperImeService.kt
+09. app/src/main/java/com/example/autotyper/AppSendingAdapters.kt
+10. app/src/main/res/xml/method.xml
+11. app/src/main/AndroidManifest.xml
+12. app/src/test/java/com/example/AutoTyperEngineAndSendHandlerTest.kt
+13. app/src/test/java/com/example/ScriptSplitterAndKeyMapperTest.kt
+14. app/src/test/java/com/example/UniversalAutoSendTest.kt
+
+
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/autotyper/AutoTyperEngine.kt
+====================================================================================================
+package com.example.autotyper
+
+import com.example.data.AdvancedSettings
+import com.example.data.AppPreferencesDataStore
+import com.example.data.CustomizableVirtualButton
+import com.example.data.ExternalControlAction
+import com.example.data.ExternalKeyboardConfig
+import com.example.data.ExternalShortcutManager
+import com.example.data.ScriptFolder
+import com.example.data.ScriptManager
+import com.example.data.ScriptSplitter
+import com.example.data.SectionShortcutBehavior
+import com.example.data.SpeedConfig
+import com.example.data.SpeedManager
+import com.example.data.ToolbarSendOverride
+import com.example.data.VirtualButtonMode
+import com.example.keyboard.KeyMapper
+import com.example.keyboard.KeyboardLayoutMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
+
+data class ExternalActionResult(
+  val handled: Boolean,
+  val message: String,
+)
+
+class AutoTyperEngine(
+  private val speedManager: SpeedManager,
+  private val scriptManager: ScriptManager,
+  private val dataStore: AppPreferencesDataStore,
+  private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+  private val sendVerifyPollDelayMs: Long = 16L,
+  private val shortcutManager: ExternalShortcutManager? = null,
+) {
+  private val engineScope = CoroutineScope(SupervisorJob() + dispatcher)
+  private val jobMutex = Mutex()
+  private val interruptLock = Any()
+  private var activeJob: Job? = null
+
+  private val pendingInterrupts = ArrayDeque<String>()
+  private val executionStack = mutableListOf<ExecutionFrame>()
+
+  private val _snapshot = MutableStateFlow(AutoTyperSnapshot())
+  val snapshot: StateFlow<AutoTyperSnapshot> = _snapshot.asStateFlow()
+
+  @Volatile private var advancedSettings = AdvancedSettings()
+
+  init {
+    engineScope.launch {
+      dataStore.advancedSettingsFlow.collect { settings ->
+        advancedSettings = settings
+      }
+    }
+    engineScope.launch {
+      dataStore.executionContextFlow.collect { persisted ->
+        val running = _snapshot.value.isRunningOrPauseRequested || _snapshot.value.state == AutoTyperState.PAUSED
+        if (!running && executionStack.isEmpty() && persisted.executionStack.isNotEmpty()) {
+          synchronized(interruptLock) {
+            executionStack.clear()
+            executionStack.addAll(persisted.executionStack.take(MAX_INTERRUPT_DEPTH))
+          }
+          _snapshot.value = _snapshot.value.copy(executionStack = persisted.executionStack.take(MAX_INTERRUPT_DEPTH))
+        }
+      }
+    }
+    engineScope.launch {
+      scriptManager.libraryState.collect { lib ->
+        val current = _snapshot.value
+        if (!current.isRunningOrPauseRequested && current.state != AutoTyperState.PAUSED) {
+          val active = lib.activeScript
+          val sentences = lib.activeSentences
+          _snapshot.value =
+            current.copy(
+              activeScriptId = active?.id,
+              activeScriptTitle = active?.title.orEmpty(),
+              currentSentenceIndex = lib.currentSentenceIndex.coerceIn(0, sentences.size),
+              totalSentences = sentences.size,
+            )
+        }
+      }
+    }
+  }
+
+  /**
+   * Dispatches a customizable virtual toolbar button press (all 7 buttons):
+   * - If mode is RUN_ASSIGNED_QUICK_REPLY -> runs the assigned Quick Reply script directly
+   *   via Smart Interruption (never opens Quick Replies popup); if unassigned/deleted, shows safe message.
+   * - If customAction is set -> executes that ExternalControlAction.
+   * - Otherwise (ORIGINAL_FUNCTION) -> runs [defaultHandler].
+   */
+  fun onVirtualButtonPressed(
+    button: CustomizableVirtualButton,
+    targetProvider: () -> ImeEditorTarget?,
+    currentLayoutProvider: () -> KeyboardLayoutMode,
+    defaultHandler: () -> Unit,
+  ) {
+    val binding = shortcutManager?.resolveVirtualButtonBinding(button)
+    if (binding != null && binding.mode == VirtualButtonMode.RUN_ASSIGNED_QUICK_REPLY) {
+      val scriptId = binding.assignedScriptId
+      val script =
+        if (!scriptId.isNullOrBlank()) {
+          scriptManager.libraryState.value.scripts.firstOrNull { it.id == scriptId }
+        } else {
+          null
+        }
+      if (script == null) {
+        _snapshot.value =
+          _snapshot.value.copy(
+            statusMessage = "لا يوجد رد معين لهذا الزر.",
+          )
+        return
+      }
+      engineScope.launch {
+        requestInterruptWithScript(
+          scriptId = script.id,
+          targetProvider = targetProvider,
+          currentLayoutProvider = currentLayoutProvider,
+        )
+      }
+      return
+    }
+
+    val overrideAction = binding?.customAction
+    if (overrideAction == null) {
+      defaultHandler()
+      return
+    }
+    engineScope.launch {
+      val activeScriptId = scriptManager.libraryState.value.activeScript?.id
+      val activeFolderId = scriptManager.libraryState.value.activeFolder.id
+      executeExternalAction(
+        action = overrideAction,
+        targetScriptId = activeScriptId,
+        targetFolderId = activeFolderId,
+        targetProvider = targetProvider,
+        currentLayoutProvider = currentLayoutProvider,
+      )
+    }
+  }
+
+  /**
+   * Toolbar Search (🔍): Direct START action.
+   */
+  fun onSearchStartPressed(
+    targetProvider: () -> ImeEditorTarget?,
+    currentLayoutProvider: () -> KeyboardLayoutMode,
+  ) {
+    when (_snapshot.value.state) {
+      AutoTyperState.IDLE,
+      AutoTyperState.STOPPED,
+      AutoTyperState.COMPLETED,
+      AutoTyperState.ERROR -> {
+        val fromBeginning = _snapshot.value.state == AutoTyperState.COMPLETED
+        start(
+          fromBeginning = fromBeginning,
+          targetProvider = targetProvider,
+          currentLayoutProvider = currentLayoutProvider,
+        )
+      }
+      AutoTyperState.PAUSED -> {
+        resume(targetProvider = targetProvider, currentLayoutProvider = currentLayoutProvider)
+      }
+      AutoTyperState.RUNNING,
+      AutoTyperState.PAUSE_REQUESTED -> Unit
+    }
+  }
+
+  /**
+   * Toolbar Microphone (🎙): Direct PAUSE / RESUME control.
+   */
+  fun onMicPauseResumePressed(
+    targetProvider: () -> ImeEditorTarget?,
+    currentLayoutProvider: () -> KeyboardLayoutMode,
+  ) {
+    when (_snapshot.value.state) {
+      AutoTyperState.RUNNING -> requestPause()
+      AutoTyperState.PAUSE_REQUESTED -> {
+        _snapshot.value =
+          _snapshot.value.copy(
+            state = AutoTyperState.RUNNING,
+            statusMessage = "تم استكمال التشغيل.",
+          )
+      }
+      AutoTyperState.PAUSED -> {
+        resume(targetProvider = targetProvider, currentLayoutProvider = currentLayoutProvider)
+      }
+      AutoTyperState.IDLE,
+      AutoTyperState.STOPPED,
+      AutoTyperState.COMPLETED,
+      AutoTyperState.ERROR -> {
+        _snapshot.value =
+          _snapshot.value.copy(statusMessage = "اضغط زر البحث 🔍 لبدء الكتابة التلقائية")
+      }
+    }
+  }
+
+  /**
+   * Toolbar Translate (aあ): Toggles/cycles send mode per active app profile independently.
+   */
+  fun onCycleAppSendMode(target: ImeEditorTarget?): String {
+    val family = target?.capabilities?.family ?: TargetAppFamily.GENERIC
+    val current = _snapshot.value
+    if (current.toolbarSendOverride == ToolbarSendOverride.MANUAL_ONLY) {
+      _snapshot.value =
+        current.copy(
+          toolbarSendOverride = ToolbarSendOverride.BY_APP_PROFILE,
+          activeTargetFamily = family,
+        )
+      return formatActiveProfileStatus(family, advancedSettings, ToolbarSendOverride.BY_APP_PROFILE)
+    }
+
+    val updated =
+      when (family) {
+        TargetAppFamily.WHATSAPP ->
+          advancedSettings.copy(whatsappAutoSendEnabled = !advancedSettings.whatsappAutoSendEnabled)
+        TargetAppFamily.TELEGRAM ->
+          advancedSettings.copy(telegramSendEnabled = !advancedSettings.telegramSendEnabled)
+        TargetAppFamily.MESSENGER,
+        TargetAppFamily.GENERIC ->
+          advancedSettings.copy(otherAppsAutoSendEnabled = !advancedSettings.otherAppsAutoSendEnabled)
+      }
+    advancedSettings = updated
+    engineScope.launch { dataStore.updateAdvancedSettings(updated) }
+    _snapshot.value = current.copy(activeTargetFamily = family)
+    return formatActiveProfileStatus(family, updated, ToolbarSendOverride.BY_APP_PROFILE)
+  }
+
+  fun toggleManualSendOverride(target: ImeEditorTarget?): String {
+    val family = target?.capabilities?.family ?: TargetAppFamily.GENERIC
+    val nextOverride =
+      if (_snapshot.value.toolbarSendOverride == ToolbarSendOverride.BY_APP_PROFILE) {
+        ToolbarSendOverride.MANUAL_ONLY
+      } else {
+        ToolbarSendOverride.BY_APP_PROFILE
+      }
+    _snapshot.value =
+      _snapshot.value.copy(
+        toolbarSendOverride = nextOverride,
+        activeTargetFamily = family,
+      )
+    return formatActiveProfileStatus(family, advancedSettings, nextOverride)
+  }
+
+  /**
+   * Requests running [scriptId]:
+   * - If the engine is idle/stopped/completed/error -> runs [scriptId] directly.
+   * - If paused mid-script -> saves the paused frame onto the Context Stack, runs [scriptId],
+   *   and resumes the interrupted script automatically when done.
+   * - If currently running -> enqueues [scriptId] onto the serialized interrupt queue so the
+   *   active sentence finishes ALL characters AND completes Send cleanly before switching scripts
+   *   and pushing the return index onto the Context Stack! Supports nested interrupts up to
+   *   [MAX_INTERRUPT_DEPTH].
+   */
+  suspend fun requestInterruptWithScript(
+    scriptId: String,
+    targetProvider: () -> ImeEditorTarget?,
+    currentLayoutProvider: () -> KeyboardLayoutMode,
+  ): ExternalActionResult {
+    val lib = scriptManager.libraryState.value
+    val targetScript =
+      lib.scripts.firstOrNull { it.id == scriptId }
+        ?: return ExternalActionResult(false, "لا يوجد رد معين لهذا الزر.")
+    val targetSentences = ScriptSplitter.split(targetScript.rawContent, advancedSettings.splitBySentencePunctuation)
+    if (targetSentences.isEmpty()) {
+      return ExternalActionResult(false, "تعذر تنفيذ العملية: النص فارغ.")
+    }
+
+    jobMutex.withLock {
+      val running = activeJob?.isActive == true
+      if (running) {
+        val queuedResult =
+          synchronized(interruptLock) {
+            if (executionStack.size + pendingInterrupts.size >= MAX_INTERRUPT_DEPTH) {
+              false
+            } else {
+              if (pendingInterrupts.lastOrNull() != scriptId) {
+                pendingInterrupts.addLast(scriptId)
+              }
+              true
+            }
+          }
+        if (!queuedResult) {
+          _snapshot.value =
+            _snapshot.value.copy(statusMessage = "تعذر تنفيذ العملية: تم بلوغ الحد الأقصى للتداخل ($MAX_INTERRUPT_DEPTH).")
+          return ExternalActionResult(false, "تعذر تنفيذ العملية: تم بلوغ الحد الأقصى للتداخل.")
+        }
+        val (pendingCount, stackSnapshot) =
+          synchronized(interruptLock) { pendingInterrupts.size to executionStack.toList() }
+        _snapshot.value =
+          _snapshot.value.copy(
+            executionStack = stackSnapshot,
+            pendingInterruptCount = pendingCount,
+            pendingInterruptTitle = targetScript.title,
+            statusMessage = "سيتم إكمال الجملة الحالية قبل تشغيل: ${targetScript.title}",
+          )
+        return ExternalActionResult(true, "تمت جدولة الرد: ${targetScript.title}")
+      }
+
+      // If paused mid-script, preserve the paused script on the execution stack before starting interrupt
+      val curSnap = _snapshot.value
+      val currentPausedId = lib.activeScript?.id
+      val currentPausedSentences = lib.activeSentences
+      val currentPausedIndex = lib.currentSentenceIndex
+      if (
+        curSnap.state == AutoTyperState.PAUSED &&
+        currentPausedId != null &&
+        currentPausedId != scriptId &&
+        currentPausedIndex < currentPausedSentences.size
+      ) {
+        val frame =
+          ExecutionFrame(
+            scriptId = currentPausedId,
+            scriptTitle = lib.activeScript?.title.orEmpty(),
+            nextSentenceIndex = currentPausedIndex,
+            totalSentences = currentPausedSentences.size,
+          )
+        val stackCopy =
+          synchronized(interruptLock) {
+            if (executionStack.size < MAX_INTERRUPT_DEPTH) {
+              executionStack.add(frame)
+            }
+            executionStack.toList()
+          }
+        launchQueueLocked(
+          scriptId = targetScript.id,
+          scriptTitle = targetScript.title,
+          sentenceQueue = targetSentences,
+          startIndex = 0,
+          resetPersistedProgress = true,
+          persistStackOnStart = stackCopy,
+          selectScriptOnStart = true,
+          targetProvider = targetProvider,
+          currentLayoutProvider = currentLayoutProvider,
+        )
+        return ExternalActionResult(true, "تم تشغيل: ${targetScript.title}")
+      }
+
+      launchQueueLocked(
+        scriptId = targetScript.id,
+        scriptTitle = targetScript.title,
+        sentenceQueue = targetSentences,
+        startIndex = 0,
+        resetPersistedProgress = true,
+        selectScriptOnStart = true,
+        targetProvider = targetProvider,
+        currentLayoutProvider = currentLayoutProvider,
+      )
+      return ExternalActionResult(true, "تم تشغيل: ${targetScript.title}")
+    }
+  }
+
+  fun clearOverlayRequest() {
+    if (_snapshot.value.requestedOverlayKind != RequestedKeyboardOverlay.NONE) {
+      _snapshot.value =
+        _snapshot.value.copy(
+          requestedOverlayKind = RequestedKeyboardOverlay.NONE,
+          sectionPickerFolderId = null,
+        )
+    }
+  }
+
+  /**
+   * Executes a customizable USB OTG / Virtual Keyboard control action safely on the serialized scope.
+   */
+  suspend fun executeExternalAction(
+    action: ExternalControlAction,
+    targetScriptId: String? = null,
+    targetFolderId: String? = null,
+    sectionBehaviorOverride: SectionShortcutBehavior? = null,
+    targetProvider: () -> ImeEditorTarget? = { null },
+    currentLayoutProvider: () -> KeyboardLayoutMode = { KeyboardLayoutMode.ARABIC },
+  ): ExternalActionResult {
+    return when (action) {
+      ExternalControlAction.START_AUTO_TYPING,
+      ExternalControlAction.START_SELECTED_SCRIPT -> {
+        if (_snapshot.value.isRunningOrPauseRequested) {
+          ExternalActionResult(false, "التشغيل قيد التنفيذ بالفعل.")
+        } else {
+          onSearchStartPressed(targetProvider, currentLayoutProvider)
+          ExternalActionResult(true, "تم بدء تشغيل السكريبت المحدد")
+        }
+      }
+      ExternalControlAction.PAUSE_AFTER_CURRENT_SENTENCE -> {
+        requestPause()
+        ExternalActionResult(true, "سيتم الإيقاف مؤقتًا بعد الجملة الحالية")
+      }
+      ExternalControlAction.RESUME_AUTO_TYPING -> {
+        resume(targetProvider, currentLayoutProvider)
+        ExternalActionResult(true, "تم استكمال التشغيل.")
+      }
+      ExternalControlAction.STOP_AUTO_TYPING -> {
+        stop()
+        ExternalActionResult(true, "تم إيقاف التشغيل نهائيًا")
+      }
+      ExternalControlAction.NEXT_SPEED_SLOT -> {
+        val next = speedManager.cycleNextSlot()
+        ExternalActionResult(true, "السرعة ${next + 1}: ${speedManager.activeSpeedMs} م.ث")
+      }
+      ExternalControlAction.PREVIOUS_SPEED_SLOT -> {
+        val currentIdx = speedManager.speedConfig.value.selectedSlotIndex
+        val prev = (currentIdx - 1 + SpeedConfig.SLOT_COUNT) % SpeedConfig.SLOT_COUNT
+        speedManager.selectSlot(prev)
+        ExternalActionResult(true, "السرعة ${prev + 1}: ${speedManager.activeSpeedMs} م.ث")
+      }
+      ExternalControlAction.SELECT_SPEED_SLOT_1 -> selectSpeedSlotHelper(0)
+      ExternalControlAction.SELECT_SPEED_SLOT_2 -> selectSpeedSlotHelper(1)
+      ExternalControlAction.SELECT_SPEED_SLOT_3 -> selectSpeedSlotHelper(2)
+      ExternalControlAction.SELECT_SPEED_SLOT_4 -> selectSpeedSlotHelper(3)
+      ExternalControlAction.SELECT_SPEED_SLOT_5 -> selectSpeedSlotHelper(4)
+      ExternalControlAction.NEXT_SCRIPT -> {
+        if (_snapshot.value.isRunningOrPauseRequested) {
+          ExternalActionResult(false, "أوقف التشغيل مؤقتًا أو نهائيًا قبل تبديل السكريبت.")
+        } else {
+          val picked = scriptManager.selectNextScript()
+          ExternalActionResult(picked != null, picked?.let { "تم تحديد: ${it.title}" } ?: "لا توجد سكريبتات")
+        }
+      }
+      ExternalControlAction.PREVIOUS_SCRIPT -> {
+        if (_snapshot.value.isRunningOrPauseRequested) {
+          ExternalActionResult(false, "أوقف التشغيل مؤقتًا أو نهائيًا قبل تبديل السكريبت.")
+        } else {
+          val picked = scriptManager.selectPreviousScript()
+          ExternalActionResult(picked != null, picked?.let { "تم تحديد: ${it.title}" } ?: "لا توجد سكريبتات")
+        }
+      }
+      ExternalControlAction.NEXT_FOLDER -> {
+        if (_snapshot.value.isRunningOrPauseRequested) {
+          ExternalActionResult(false, "أوقف التشغيل قبل تبديل المجلدات.")
+        } else {
+          val folder = scriptManager.selectNextFolder()
+          ExternalActionResult(folder != null, folder?.let { "القسم: ${it.name}" } ?: "لا توجد أقسام")
+        }
+      }
+      ExternalControlAction.PREVIOUS_FOLDER -> {
+        if (_snapshot.value.isRunningOrPauseRequested) {
+          ExternalActionResult(false, "أوقف التشغيل قبل تبديل المجلدات.")
+        } else {
+          val folder = scriptManager.selectPreviousFolder()
+          ExternalActionResult(folder != null, folder?.let { "القسم: ${it.name}" } ?: "لا توجد أقسام")
+        }
+      }
+      ExternalControlAction.OPEN_SELECTED_FOLDER -> {
+        val folder = scriptManager.libraryState.value.activeFolder
+        scriptManager.selectFolder(folder.id)
+        ExternalActionResult(true, "تم فتح القسم: ${folder.name}")
+      }
+      ExternalControlAction.OPEN_FOLDER_BY_ID -> {
+        if (targetFolderId.isNullOrBlank()) {
+          ExternalActionResult(false, "تعذر تنفيذ العملية: القسم المستهدف غير محدد.")
+        } else {
+          val behavior =
+            sectionBehaviorOverride
+              ?: shortcutManager?.findBindingForFolder(targetFolderId)?.sectionBehavior
+              ?: shortcutManager?.config?.value?.defaultSectionBehavior
+              ?: ExternalKeyboardConfig().defaultSectionBehavior
+          val lib = scriptManager.libraryState.value
+          val folder = lib.folders.firstOrNull { it.id == targetFolderId }
+          if (folder == null) {
+            ExternalActionResult(false, "القسم المحدد غير موجود.")
+          } else {
+            when (behavior) {
+              SectionShortcutBehavior.OPEN_SECTION -> {
+                if (_snapshot.value.isRunningOrPauseRequested) {
+                  ExternalActionResult(false, "لا يمكن تغيير عرض الأقسام أثناء التشغيل.")
+                } else {
+                  scriptManager.selectFolder(folder.id)
+                  ExternalActionResult(true, "تم فتح القسم: ${folder.name}")
+                }
+              }
+              SectionShortcutBehavior.RUN_DEFAULT_SCRIPT -> {
+                val defaultScript = lib.defaultScriptForFolder(folder.id)
+                if (defaultScript == null) {
+                  ExternalActionResult(false, "لا توجد سكريبتات داخل ${folder.name}")
+                } else {
+                  requestInterruptWithScript(
+                    scriptId = defaultScript.id,
+                    targetProvider = targetProvider,
+                    currentLayoutProvider = currentLayoutProvider,
+                  )
+                }
+              }
+              SectionShortcutBehavior.SHOW_SCRIPT_SELECTION -> {
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    sectionPickerFolderId = folder.id,
+                    requestedOverlayKind = RequestedKeyboardOverlay.SECTION_PICKER,
+                    overlayRequestSeq = _snapshot.value.overlayRequestSeq + 1L,
+                    statusMessage = "اختر من ${folder.name}",
+                  )
+                ExternalActionResult(true, "عرض سكريبتات القسم: ${folder.name}")
+              }
+            }
+          }
+        }
+      }
+      ExternalControlAction.SELECT_SPECIFIC_SCRIPT -> {
+        if (targetScriptId.isNullOrBlank()) {
+          ExternalActionResult(false, "لا يوجد رد معين لهذا الزر.")
+        } else {
+          requestInterruptWithScript(
+            scriptId = targetScriptId,
+            targetProvider = targetProvider,
+            currentLayoutProvider = currentLayoutProvider,
+          )
+        }
+      }
+      ExternalControlAction.TOGGLE_AUTOMATIC_SENDING -> {
+        val msg = onCycleAppSendMode(targetProvider())
+        ExternalActionResult(true, msg)
+      }
+      ExternalControlAction.CONFIRM_CURRENT_ACTION -> {
+        when (_snapshot.value.state) {
+          AutoTyperState.PAUSED -> {
+            resume(targetProvider, currentLayoutProvider)
+            ExternalActionResult(true, "تم استكمال التشغيل.")
+          }
+          AutoTyperState.RUNNING -> {
+            requestPause()
+            ExternalActionResult(true, "تم طلب الإيقاف المؤقت")
+          }
+          else -> {
+            onSearchStartPressed(targetProvider, currentLayoutProvider)
+            ExternalActionResult(true, "تم تأكيد التشغيل")
+          }
+        }
+      }
+      ExternalControlAction.OPEN_QUICK_REPLIES -> {
+        _snapshot.value =
+          _snapshot.value.copy(
+            sectionPickerFolderId = ScriptFolder.QUICK_REPLIES_ID,
+            requestedOverlayKind = RequestedKeyboardOverlay.QUICK_REPLIES_PICKER,
+            overlayRequestSeq = _snapshot.value.overlayRequestSeq + 1L,
+            statusMessage = "الردود السريعة جاهزة",
+          )
+        ExternalActionResult(true, "تم فتح الردود السريعة")
+      }
+      ExternalControlAction.RUN_DEFAULT_QUICK_REPLY -> {
+        val lib = scriptManager.libraryState.value
+        val qr = lib.defaultScriptForFolder(ScriptFolder.QUICK_REPLIES_ID)
+        if (qr == null) {
+          ExternalActionResult(false, "لا توجد ردود سريعة محفوظة بعد")
+        } else {
+          requestInterruptWithScript(
+            scriptId = qr.id,
+            targetProvider = targetProvider,
+            currentLayoutProvider = currentLayoutProvider,
+          )
+        }
+      }
+      ExternalControlAction.OPEN_URGENT_REPLIES -> {
+        _snapshot.value =
+          _snapshot.value.copy(
+            sectionPickerFolderId = ScriptFolder.URGENT_REPLIES_ID,
+            requestedOverlayKind = RequestedKeyboardOverlay.URGENT_REPLIES_PICKER,
+            overlayRequestSeq = _snapshot.value.overlayRequestSeq + 1L,
+            statusMessage = "الردود العاجلة جاهزة",
+          )
+        ExternalActionResult(true, "تم فتح الردود العاجلة")
+      }
+    }
+  }
+
+  private suspend fun selectSpeedSlotHelper(index: Int): ExternalActionResult {
+    speedManager.selectSlot(index)
+    return ExternalActionResult(true, "السرعة ${index + 1}: ${speedManager.activeSpeedMs} م.ث")
+  }
+
+  private fun formatActiveProfileStatus(
+    family: TargetAppFamily,
+    settings: AdvancedSettings,
+    override: ToolbarSendOverride,
+  ): String {
+    if (override == ToolbarSendOverride.MANUAL_ONLY) {
+      return "وضع الإرسال: كتابة فقط (يدوي)"
+    }
+    return when (family) {
+      TargetAppFamily.WHATSAPP ->
+        "الإرسال التلقائي WhatsApp: ${if (settings.whatsappAutoSendEnabled) "مفعل" else "متوقف"}"
+      TargetAppFamily.TELEGRAM ->
+        "وضع الإرسال Telegram: ${if (settings.telegramSendEnabled) "مفعل" else "متوقف"}"
+      TargetAppFamily.MESSENGER ->
+        "وضع الإرسال Messenger: ${if (settings.otherAppsAutoSendEnabled) "مفعل" else "متوقف"}"
+      TargetAppFamily.GENERIC ->
+        "الإرسال للتطبيقات الأخرى: ${if (settings.otherAppsAutoSendEnabled) "مفعل" else "متوقف"}"
+    }
+  }
+
+  fun start(
+    fromBeginning: Boolean = false,
+    targetProvider: () -> ImeEditorTarget?,
+    currentLayoutProvider: () -> KeyboardLayoutMode,
+    clearExecutionStack: Boolean = true,
+  ) {
+    engineScope.launch {
+      jobMutex.withLock {
+        if (activeJob?.isActive == true) {
+          return@withLock
+        }
+        var clearedNonEmptyStack = false
+        if (clearExecutionStack) {
+          synchronized(interruptLock) {
+            clearedNonEmptyStack = executionStack.isNotEmpty()
+            pendingInterrupts.clear()
+            executionStack.clear()
+          }
+        }
+        val lib = scriptManager.libraryState.value
+        val activeScript = lib.activeScript
+        val sentences = lib.activeSentences
+        if (activeScript == null || sentences.isEmpty()) {
+          _snapshot.value =
+            _snapshot.value.copy(
+              state = AutoTyperState.ERROR,
+              statusMessage = "لا يوجد سكريبت نشط. أنشئ أو الصق سكريبت أولًا.",
+              highlightedKeyId = null,
+              highlightedBurstCount = 0,
+            )
+          if (clearedNonEmptyStack) {
+            dataStore.saveExecutionStack(emptyList())
+          }
+          return@withLock
+        }
+
+        val needsReset = fromBeginning || lib.currentSentenceIndex >= sentences.size
+        val startIndex = if (needsReset) 0 else lib.currentSentenceIndex
+
+        launchQueueLocked(
+          scriptId = activeScript.id,
+          scriptTitle = activeScript.title,
+          sentenceQueue = sentences,
+          startIndex = startIndex,
+          resetPersistedProgress = needsReset,
+          persistStackOnStart = if (clearedNonEmptyStack) emptyList() else null,
+          targetProvider = targetProvider,
+          currentLayoutProvider = currentLayoutProvider,
+        )
+      }
+    }
+  }
+
+  fun requestPause() {
+    val current = _snapshot.value
+    if (current.state == AutoTyperState.RUNNING) {
+      _snapshot.value =
+        current.copy(
+          state = AutoTyperState.PAUSE_REQUESTED,
+          statusMessage = "جارٍ الإيقاف المؤقت بعد الجملة الحالية...",
+        )
+    }
+  }
+
+  fun resume(
+    targetProvider: () -> ImeEditorTarget?,
+    currentLayoutProvider: () -> KeyboardLayoutMode,
+  ) {
+    engineScope.launch {
+      jobMutex.withLock {
+        if (activeJob?.isActive == true) {
+          return@withLock
+        }
+        val lib = scriptManager.libraryState.value
+        val activeScript = lib.activeScript
+        val sentences = lib.activeSentences
+        if (activeScript == null || sentences.isEmpty()) {
+          _snapshot.value =
+            _snapshot.value.copy(
+              state = AutoTyperState.ERROR,
+              statusMessage = "لا يوجد سكريبت نشط للاستكمال.",
+            )
+          return@withLock
+        }
+
+        val resumeIndex = lib.currentSentenceIndex.coerceIn(0, sentences.size)
+        if (resumeIndex >= sentences.size) {
+          val nextFrame =
+            synchronized(interruptLock) {
+              if (executionStack.isNotEmpty()) executionStack.removeAt(executionStack.lastIndex) else null
+            }
+          if (nextFrame != null) {
+            val parentScript = lib.scripts.firstOrNull { it.id == nextFrame.scriptId }
+            val parentQueue =
+              parentScript?.let {
+                ScriptSplitter.split(it.rawContent, advancedSettings.splitBySentencePunctuation)
+              }.orEmpty()
+            if (parentScript != null && nextFrame.nextSentenceIndex < parentQueue.size) {
+              val remainingStack = synchronized(interruptLock) { executionStack.toList() }
+              launchQueueLocked(
+                scriptId = parentScript.id,
+                scriptTitle = parentScript.title,
+                sentenceQueue = parentQueue,
+                startIndex = nextFrame.nextSentenceIndex,
+                resetPersistedProgress = false,
+                persistStackOnStart = remainingStack,
+                selectScriptOnStart = true,
+                targetProvider = targetProvider,
+                currentLayoutProvider = currentLayoutProvider,
+              )
+              return@withLock
+            }
+          }
+
+          _snapshot.value =
+            _snapshot.value.copy(
+              state = AutoTyperState.COMPLETED,
+              currentSentenceIndex = sentences.size,
+              totalSentences = sentences.size,
+              statusMessage = "تم الانتهاء من السكريبت. (${sentences.size}/${sentences.size})",
+            )
+          return@withLock
+        }
+
+        launchQueueLocked(
+          scriptId = activeScript.id,
+          scriptTitle = activeScript.title,
+          sentenceQueue = sentences,
+          startIndex = resumeIndex,
+          targetProvider = targetProvider,
+          currentLayoutProvider = currentLayoutProvider,
+        )
+      }
+    }
+  }
+
+  fun stop() {
+    engineScope.launch {
+      jobMutex.withLock {
+        activeJob?.cancel()
+        activeJob = null
+        var hadStack = false
+        synchronized(interruptLock) {
+          hadStack = executionStack.isNotEmpty()
+          pendingInterrupts.clear()
+          executionStack.clear()
+        }
+        val lib = scriptManager.libraryState.value
+        val sentences = lib.activeSentences
+        val displayIndex =
+          if (advancedSettings.resetProgressOnStop) 0 else lib.currentSentenceIndex.coerceIn(0, sentences.size)
+        _snapshot.value =
+          _snapshot.value.copy(
+            state = AutoTyperState.STOPPED,
+            currentSentenceIndex = displayIndex,
+            totalSentences = sentences.size,
+            currentCharIndex = 0,
+            highlightedKeyId = null,
+            highlightedBurstCount = 0,
+            isSendKeyAnimatingPress = false,
+            autoSwitchedLayout = null,
+            statusMessage = "تم الإيقاف نهائيًا",
+            manualSendRequired = false,
+            executionStack = emptyList(),
+            pendingInterruptCount = 0,
+            pendingInterruptTitle = null,
+          )
+        if (hadStack) {
+          dataStore.saveExecutionStack(emptyList())
+        }
+        if (advancedSettings.resetProgressOnStop) {
+          scriptManager.resetProgress()
+        }
+      }
+    }
+  }
+
+  private fun pollPendingInterruptLocked(): String? =
+    synchronized(interruptLock) {
+      if (pendingInterrupts.isNotEmpty()) pendingInterrupts.removeFirst() else null
+    }
+
+  private fun launchQueueLocked(
+    scriptId: String,
+    scriptTitle: String,
+    sentenceQueue: List<String>,
+    startIndex: Int,
+    resetPersistedProgress: Boolean = false,
+    persistStackOnStart: List<ExecutionFrame>? = null,
+    selectScriptOnStart: Boolean = false,
+    targetProvider: () -> ImeEditorTarget?,
+    currentLayoutProvider: () -> KeyboardLayoutMode,
+  ) {
+    val initialTarget = targetProvider()
+    val initialFamily = initialTarget?.capabilities?.family ?: TargetAppFamily.GENERIC
+    val stackCopy = synchronized(interruptLock) { executionStack.toList() }
+    val pendingCount = synchronized(interruptLock) { pendingInterrupts.size }
+    _snapshot.value =
+      _snapshot.value.copy(
+        state = AutoTyperState.RUNNING,
+        activeScriptId = scriptId,
+        activeScriptTitle = scriptTitle,
+        currentSentenceIndex = startIndex,
+        totalSentences = sentenceQueue.size,
+        highlightedKeyId = null,
+        highlightedBurstCount = 0,
+        manualSendRequired = false,
+        activeTargetFamily = initialFamily,
+        executionStack = stackCopy,
+        pendingInterruptCount = pendingCount,
+        pendingInterruptTitle = null,
+        statusMessage = if (startIndex > 0) "تم استكمال التشغيل. (${startIndex + 1}/${sentenceQueue.size})" else "جارٍ الكتابة (${startIndex + 1}/${sentenceQueue.size})",
+      )
+
+    activeJob =
+      engineScope.launch {
+        try {
+          if (persistStackOnStart != null) {
+            dataStore.saveExecutionStack(persistStackOnStart)
+          }
+          if (selectScriptOnStart) {
+            scriptManager.selectScript(scriptId)
+            if (!resetPersistedProgress) {
+              scriptManager.updateProgress(startIndex)
+            }
+          } else if (resetPersistedProgress) {
+            scriptManager.updateProgress(0)
+          }
+          var curScriptId = scriptId
+          var curScriptTitle = scriptTitle
+          var curQueue = sentenceQueue
+          var sentenceIdx = startIndex
+
+          var lockedIdentity: TargetIdentity? = initialTarget?.targetIdentity
+          var lastSessionToken: Long = initialTarget?.targetIdentity?.sessionToken ?: 0L
+          var previousSentSentence: String? = null
+
+          // Single serialized FIFO typing coroutine:
+          // - Completes EVERY character and Send of current sentence before switching to an interrupt.
+          // - Pops Context Stack when an interrupt finishes and resumes exact nextSentenceIndex.
+          while (true) {
+            if (sentenceIdx >= curQueue.size) {
+              var poppedAndReady = false
+              while (true) {
+                val frame =
+                  synchronized(interruptLock) {
+                    if (executionStack.isNotEmpty()) {
+                      executionStack.removeAt(executionStack.lastIndex)
+                    } else {
+                      null
+                    }
+                  } ?: break
+
+                val lib = scriptManager.libraryState.value
+                val parentScript = lib.scripts.firstOrNull { it.id == frame.scriptId }
+                val parentQueue =
+                  parentScript?.let {
+                    ScriptSplitter.split(it.rawContent, advancedSettings.splitBySentencePunctuation)
+                  }.orEmpty()
+                if (parentScript != null && frame.nextSentenceIndex < parentQueue.size) {
+                  curScriptId = parentScript.id
+                  curScriptTitle = parentScript.title
+                  curQueue = parentQueue
+                  sentenceIdx = frame.nextSentenceIndex
+
+                  val updatedStack = synchronized(interruptLock) { executionStack.toList() }
+                  dataStore.saveExecutionStack(updatedStack)
+                  scriptManager.selectScript(curScriptId)
+                  scriptManager.updateProgress(sentenceIdx)
+
+                  _snapshot.value =
+                    _snapshot.value.copy(
+                      activeScriptId = curScriptId,
+                      activeScriptTitle = curScriptTitle,
+                      currentSentenceIndex = sentenceIdx,
+                      totalSentences = curQueue.size,
+                      currentCharIndex = 0,
+                      executionStack = updatedStack,
+                      statusMessage = "تم استكمال التشغيل: $curScriptTitle (${sentenceIdx + 1}/${curQueue.size})",
+                    )
+                  poppedAndReady = true
+                  break
+                }
+              }
+
+              if (!poppedAndReady) {
+                break
+              }
+              if (_snapshot.value.state == AutoTyperState.PAUSE_REQUESTED) {
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    state = AutoTyperState.PAUSED,
+                    currentSentenceIndex = sentenceIdx,
+                    highlightedKeyId = null,
+                    highlightedBurstCount = 0,
+                    statusMessage = "تم إيقاف التشغيل مؤقتًا. (قبل الجملة ${sentenceIdx + 1}/${curQueue.size})",
+                  )
+                return@launch
+              }
+            }
+
+            val sentence = curQueue[sentenceIdx]
+            val typingSteps =
+              GraphemeClusterer.buildTypingSteps(
+                text = sentence,
+                collapseRepeatedChars = advancedSettings.collapseRepeatedCharsEnabled,
+              )
+
+            val readyTarget =
+              awaitStableTargetBeforeSentence(
+                targetProvider = targetProvider,
+                lockedIdentity = lockedIdentity,
+                lastSessionToken = lastSessionToken,
+                previousSentSentence = previousSentSentence,
+              )
+            if (readyTarget == null) {
+              scriptManager.updateProgress(sentenceIdx)
+              _snapshot.value =
+                _snapshot.value.copy(
+                  state = AutoTyperState.ERROR,
+                  currentSentenceIndex = sentenceIdx,
+                  highlightedKeyId = null,
+                  highlightedBurstCount = 0,
+                  statusMessage = "تعذر تنفيذ العملية: لا يوجد حقل إدخال نشط للجملة ${sentenceIdx + 1}.",
+                )
+              return@launch
+            }
+            if (lockedIdentity == null) {
+              lockedIdentity = readyTarget.targetIdentity
+            }
+            lastSessionToken = readyTarget.targetIdentity.sessionToken
+
+            _snapshot.value =
+              _snapshot.value.copy(
+                activeScriptId = curScriptId,
+                activeScriptTitle = curScriptTitle,
+                currentSentenceIndex = sentenceIdx,
+                totalSentences = curQueue.size,
+                currentCharIndex = 0,
+                totalCharsInSentence = sentence.length,
+                manualSendRequired = false,
+                statusMessage =
+                  if (_snapshot.value.state == AutoTyperState.PAUSE_REQUESTED) {
+                    "جارٍ الإيقاف المؤقت بعد الجملة ${sentenceIdx + 1}/${curQueue.size}"
+                  } else {
+                    "جارٍ الكتابة (${sentenceIdx + 1}/${curQueue.size})"
+                  },
+              )
+
+            var committedChars = 0
+            for (stepIdx in typingSteps.indices) {
+              val step = typingSteps[stepIdx]
+              val stepTarget =
+                awaitValidStepTarget(
+                  targetProvider = targetProvider,
+                  lockedIdentity = lockedIdentity,
+                )
+              if (stepTarget == null) {
+                scriptManager.updateProgress(sentenceIdx)
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    state = AutoTyperState.ERROR,
+                    currentSentenceIndex = sentenceIdx,
+                    highlightedKeyId = null,
+                    highlightedBurstCount = 0,
+                    statusMessage = "تعذر تنفيذ العملية: انقطع الاتصال بحقل الإدخال أو تغيّر التركيز أثناء الجملة ${sentenceIdx + 1}.",
+                  )
+                return@launch
+              }
+
+              val curToken = stepTarget.targetIdentity.sessionToken
+              if (curToken != lastSessionToken) {
+                lastSessionToken = curToken
+                if (sendVerifyPollDelayMs > 0L) delay(6L)
+                if (!stepTarget.isConnectionActive()) {
+                  scriptManager.updateProgress(sentenceIdx)
+                  _snapshot.value =
+                    _snapshot.value.copy(
+                      state = AutoTyperState.ERROR,
+                      currentSentenceIndex = sentenceIdx,
+                      highlightedKeyId = null,
+                      highlightedBurstCount = 0,
+                      statusMessage = "تعذر تنفيذ العملية: فُقد اتصال المحرر أثناء إعادة الربط.",
+                    )
+                  return@launch
+                }
+              }
+
+              val delayMs = speedManager.activeSpeedMs.toLong()
+              val resolved =
+                KeyMapper.resolveKeyForGrapheme(
+                  grapheme = step.representativeGrapheme,
+                  currentLayout = currentLayoutProvider(),
+                )
+              val burstCount = if (step is TypingStep.RepeatedBurst) step.repeatCount else 0
+
+              if (advancedSettings.visualKeyFeedbackEnabled) {
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    currentCharIndex = committedChars,
+                    highlightedKeyId = resolved.keyId,
+                    highlightedKeySeq = _snapshot.value.highlightedKeySeq + 1L,
+                    highlightedBurstCount = burstCount,
+                    autoSwitchedLayout = resolved.requiredLayout ?: _snapshot.value.autoSwitchedLayout,
+                    activeTargetFamily = stepTarget.capabilities.family,
+                  )
+              } else {
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    currentCharIndex = committedChars,
+                    activeTargetFamily = stepTarget.capabilities.family,
+                  )
+              }
+
+              var committed = stepTarget.commitText(step.textToCommit, 1)
+              if (!committed) {
+                val reconnected =
+                  awaitValidStepTarget(
+                    targetProvider = targetProvider,
+                    lockedIdentity = lockedIdentity,
+                  )
+                if (reconnected != null && reconnected.isConnectionActive()) {
+                  lastSessionToken = reconnected.targetIdentity.sessionToken
+                  committed = reconnected.commitText(step.textToCommit, 1)
+                }
+              }
+
+              if (!committed) {
+                scriptManager.updateProgress(sentenceIdx)
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    state = AutoTyperState.ERROR,
+                    currentSentenceIndex = sentenceIdx,
+                    highlightedKeyId = null,
+                    highlightedBurstCount = 0,
+                    statusMessage = "تعذر تنفيذ العملية: رفض المحرر إدخال الحرف ${stepIdx + 1} من الجملة ${sentenceIdx + 1}.",
+                  )
+                return@launch
+              }
+
+              committedChars += step.textToCommit.length
+              _snapshot.value = _snapshot.value.copy(currentCharIndex = committedChars)
+
+              if (delayMs > 0L) {
+                delay(delayMs)
+              } else {
+                yield()
+              }
+            }
+
+            _snapshot.value =
+              _snapshot.value.copy(highlightedKeyId = null, highlightedBurstCount = 0)
+
+            val sendTarget =
+              awaitValidStepTarget(
+                targetProvider = targetProvider,
+                lockedIdentity = lockedIdentity,
+              )
+            if (sendTarget == null || !sendTarget.isConnectionActive()) {
+              scriptManager.updateProgress(sentenceIdx)
+              _snapshot.value =
+                _snapshot.value.copy(
+                  state = AutoTyperState.ERROR,
+                  currentSentenceIndex = sentenceIdx,
+                  statusMessage = "تعذر تنفيذ العملية: انقطع اتصال المحرر قبل إرسال الجملة ${sentenceIdx + 1}.",
+                )
+              return@launch
+            }
+
+            var keyboardSendVisualShown = false
+            val sendOutcome =
+              EditorSendHandler.attemptSendAsync(
+                target = sendTarget,
+                settings = advancedSettings,
+                toolbarOverride = _snapshot.value.toolbarSendOverride,
+                sentenceText = sentence,
+                verifyPollDelayMs = sendVerifyPollDelayMs,
+                onKeyboardSendDispatched = {
+                  keyboardSendVisualShown = true
+                  _snapshot.value =
+                    _snapshot.value.copy(
+                      highlightedKeyId = "key_enter",
+                      highlightedKeySeq = _snapshot.value.highlightedKeySeq + 1L,
+                      highlightedBurstCount = 0,
+                      isSendKeyAnimatingPress = true,
+                    )
+                },
+              )
+            if (keyboardSendVisualShown) {
+              if (sendOutcome is SendOutcome.Sent && sendVerifyPollDelayMs > 0L) {
+                delay(minOf(85L, maxOf(45L, sendVerifyPollDelayMs * 3L)))
+              }
+              _snapshot.value =
+                _snapshot.value.copy(
+                  highlightedKeyId = null,
+                  highlightedBurstCount = 0,
+                  isSendKeyAnimatingPress = false,
+                )
+            }
+
+            when (sendOutcome) {
+              is SendOutcome.Sent -> {
+                previousSentSentence = sentence
+                lastSessionToken = sendTarget.targetIdentity.sessionToken
+                val nextIndex = sentenceIdx + 1
+
+                // Check for Smart Interrupt AFTER current sentence is completely typed AND sent!
+                val pendingScriptId = pollPendingInterruptLocked()
+                if (pendingScriptId != null) {
+                  val lib = scriptManager.libraryState.value
+                  val interruptScript = lib.scripts.firstOrNull { it.id == pendingScriptId }
+                  val interruptQueue =
+                    interruptScript?.let {
+                      ScriptSplitter.split(it.rawContent, advancedSettings.splitBySentencePunctuation)
+                    }.orEmpty()
+
+                  if (interruptScript != null && interruptQueue.isNotEmpty()) {
+                    val stackAfterPush =
+                      synchronized(interruptLock) {
+                        if (nextIndex < curQueue.size && executionStack.size < MAX_INTERRUPT_DEPTH) {
+                          executionStack.add(
+                            ExecutionFrame(
+                              scriptId = curScriptId,
+                              scriptTitle = curScriptTitle,
+                              nextSentenceIndex = nextIndex,
+                              totalSentences = curQueue.size,
+                            )
+                          )
+                        }
+                        executionStack.toList()
+                      }
+                    curScriptId = interruptScript.id
+                    curScriptTitle = interruptScript.title
+                    curQueue = interruptQueue
+                    sentenceIdx = 0
+
+                    dataStore.saveExecutionStack(stackAfterPush)
+                    scriptManager.selectScript(curScriptId)
+                    scriptManager.updateProgress(0)
+
+                    val (remainingPending, nextTitle) =
+                      synchronized(interruptLock) {
+                        val firstId = pendingInterrupts.firstOrNull()
+                        val title = firstId?.let { id -> lib.scripts.firstOrNull { it.id == id }?.title }
+                        pendingInterrupts.size to title
+                      }
+                    _snapshot.value =
+                      _snapshot.value.copy(
+                        activeScriptId = curScriptId,
+                        activeScriptTitle = curScriptTitle,
+                        currentSentenceIndex = 0,
+                        totalSentences = curQueue.size,
+                        currentCharIndex = 0,
+                        executionStack = stackAfterPush,
+                        pendingInterruptCount = remainingPending,
+                        pendingInterruptTitle = nextTitle,
+                        statusMessage = "تشغيل الرد المعين: $curScriptTitle",
+                      )
+                    if (_snapshot.value.state == AutoTyperState.PAUSE_REQUESTED) {
+                      _snapshot.value =
+                        _snapshot.value.copy(
+                          state = AutoTyperState.PAUSED,
+                          highlightedKeyId = null,
+                          highlightedBurstCount = 0,
+                          statusMessage = "تم إيقاف التشغيل مؤقتًا. (قبل: $curScriptTitle)",
+                        )
+                      return@launch
+                    }
+                    continue
+                  }
+                }
+
+                scriptManager.updateProgress(nextIndex)
+                sentenceIdx = nextIndex
+
+                if (_snapshot.value.state == AutoTyperState.PAUSE_REQUESTED) {
+                  val stackSize = synchronized(interruptLock) { executionStack.size }
+                  if (sentenceIdx >= curQueue.size && stackSize == 0) {
+                    scriptManager.updateProgress(0)
+                    _snapshot.value =
+                      _snapshot.value.copy(
+                        state = AutoTyperState.COMPLETED,
+                        currentSentenceIndex = curQueue.size,
+                        highlightedKeyId = null,
+                        highlightedBurstCount = 0,
+                        autoSwitchedLayout = null,
+                        statusMessage = "تم الانتهاء من السكريبت. (${curQueue.size}/${curQueue.size})",
+                      )
+                    return@launch
+                  } else if (sentenceIdx < curQueue.size) {
+                    _snapshot.value =
+                      _snapshot.value.copy(
+                        state = AutoTyperState.PAUSED,
+                        currentSentenceIndex = sentenceIdx,
+                        highlightedKeyId = null,
+                        highlightedBurstCount = 0,
+                        statusMessage = "تم إيقاف التشغيل مؤقتًا. (قبل الجملة ${sentenceIdx + 1}/${curQueue.size})",
+                      )
+                    return@launch
+                  }
+                }
+              }
+              is SendOutcome.ManualSendRequired -> {
+                val nextIndex = sentenceIdx + 1
+                scriptManager.updateProgress(nextIndex)
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    state = AutoTyperState.PAUSED,
+                    currentSentenceIndex = nextIndex,
+                    highlightedKeyId = null,
+                    highlightedBurstCount = 0,
+                    manualSendRequired = true,
+                    statusMessage = sendOutcome.reason,
+                  )
+                return@launch
+              }
+              is SendOutcome.Failed -> {
+                scriptManager.updateProgress(sentenceIdx)
+                _snapshot.value =
+                  _snapshot.value.copy(
+                    state = AutoTyperState.ERROR,
+                    currentSentenceIndex = sentenceIdx,
+                    highlightedKeyId = null,
+                    highlightedBurstCount = 0,
+                    autoSwitchedLayout = null,
+                    statusMessage = "تعذر تنفيذ الإرسال للجملة ${sentenceIdx + 1}: ${sendOutcome.reason}",
+                  )
+                return@launch
+              }
+            }
+          }
+
+          synchronized(interruptLock) {
+            pendingInterrupts.clear()
+            executionStack.clear()
+          }
+          dataStore.saveExecutionStack(emptyList())
+          scriptManager.updateProgress(0)
+          _snapshot.value =
+            _snapshot.value.copy(
+              state = AutoTyperState.COMPLETED,
+              currentSentenceIndex = curQueue.size,
+              highlightedKeyId = null,
+              highlightedBurstCount = 0,
+              autoSwitchedLayout = null,
+              executionStack = emptyList(),
+              pendingInterruptCount = 0,
+              pendingInterruptTitle = null,
+              statusMessage = "تم الانتهاء من السكريبت. (${curQueue.size}/${curQueue.size})",
+            )
+        } catch (_: CancellationException) {
+          _snapshot.value =
+            _snapshot.value.copy(
+              highlightedKeyId = null,
+              highlightedBurstCount = 0,
+              isSendKeyAnimatingPress = false,
+              autoSwitchedLayout = null,
+            )
+        }
+      }
+  }
+
+  private suspend fun awaitValidStepTarget(
+    targetProvider: () -> ImeEditorTarget?,
+    lockedIdentity: TargetIdentity?,
+  ): ImeEditorTarget? {
+    val immediate = targetProvider()
+    if (immediate != null && immediate.isConnectionActive()) {
+      if (lockedIdentity != null && !immediate.targetIdentity.matchesSameField(lockedIdentity)) {
+        return null
+      }
+      return immediate
+    }
+
+    val maxRetries = 20
+    val stepDelay = if (sendVerifyPollDelayMs > 0L) 10L else 0L
+    for (i in 0 until maxRetries) {
+      if (stepDelay > 0L) delay(stepDelay) else yield()
+      val candidate = targetProvider()
+      if (candidate != null && candidate.isConnectionActive()) {
+        return if (lockedIdentity != null && !candidate.targetIdentity.matchesSameField(lockedIdentity)) {
+          null
+        } else {
+          candidate
+        }
+      }
+    }
+    return null
+  }
+
+  private suspend fun awaitStableTargetBeforeSentence(
+    targetProvider: () -> ImeEditorTarget?,
+    lockedIdentity: TargetIdentity?,
+    lastSessionToken: Long,
+    previousSentSentence: String?,
+  ): ImeEditorTarget? {
+    val target = awaitValidStepTarget(targetProvider, lockedIdentity) ?: return null
+
+    if (target.targetIdentity.sessionToken != lastSessionToken && sendVerifyPollDelayMs > 0L) {
+      delay(8L)
+    }
+
+    if (!previousSentSentence.isNullOrEmpty()) {
+      val pollDelay = if (sendVerifyPollDelayMs > 0L) 8L else 0L
+      val maxChecks = if (sendVerifyPollDelayMs > 0L) 20 else 3
+      for (i in 0 until maxChecks) {
+        val snap = target.readComposerSnapshot() ?: break
+        if (snap.fullText.isEmpty() || !snap.fullText.contains(previousSentSentence)) {
+          break
+        }
+        if (pollDelay > 0L) delay(pollDelay) else yield()
+      }
+    }
+
+    return if (target.isConnectionActive()) target else null
+  }
+
+  companion object {
+    const val MAX_INTERRUPT_DEPTH = 5
+  }
+}
+
+END FILE: app/src/main/java/com/example/autotyper/AutoTyperEngine.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/autotyper/AutoTyperState.kt
+====================================================================================================
+package com.example.autotyper
+
+import com.example.data.ToolbarSendOverride
+import com.example.keyboard.KeyboardLayoutMode
+
+enum class AutoTyperState(val arabicLabel: String) {
+  IDLE("جاهز"),
+  RUNNING("قيد التشغيل"),
+  PAUSE_REQUESTED("جارٍ الإيقاف المؤقت"),
+  PAUSED("متوقف مؤقتًا"),
+  STOPPED("متوقف"),
+  COMPLETED("مكتمل"),
+  ERROR("خطأ"),
+}
+
+enum class RequestedKeyboardOverlay {
+  NONE,
+  QUICK_REPLIES_PICKER,
+  URGENT_REPLIES_PICKER,
+  SECTION_PICKER,
+}
+
+data class ExecutionFrame(
+  val scriptId: String,
+  val scriptTitle: String,
+  val nextSentenceIndex: Int,
+  val totalSentences: Int,
+)
+
+data class AutoTyperSnapshot(
+  val state: AutoTyperState = AutoTyperState.IDLE,
+  val activeScriptId: String? = null,
+  val activeScriptTitle: String = "",
+  val currentSentenceIndex: Int = 0,
+  val totalSentences: Int = 0,
+  val currentCharIndex: Int = 0,
+  val totalCharsInSentence: Int = 0,
+  val highlightedKeyId: String? = null,
+  val highlightedKeySeq: Long = 0L,
+  val highlightedBurstCount: Int = 0,
+  val autoSwitchedLayout: KeyboardLayoutMode? = null,
+  val statusMessage: String = "",
+  val manualSendRequired: Boolean = false,
+  val activeTargetFamily: TargetAppFamily = TargetAppFamily.GENERIC,
+  val toolbarSendOverride: ToolbarSendOverride = ToolbarSendOverride.BY_APP_PROFILE,
+  val executionStack: List<ExecutionFrame> = emptyList(),
+  val pendingInterruptCount: Int = 0,
+  val pendingInterruptTitle: String? = null,
+  val sectionPickerFolderId: String? = null,
+  val requestedOverlayKind: RequestedKeyboardOverlay = RequestedKeyboardOverlay.NONE,
+  val overlayRequestSeq: Long = 0L,
+  val isSendKeyAnimatingPress: Boolean = false,
+) {
+  val isRunningOrPauseRequested: Boolean
+    get() = state == AutoTyperState.RUNNING || state == AutoTyperState.PAUSE_REQUESTED
+}
+
+END FILE: app/src/main/java/com/example/autotyper/AutoTyperState.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/autotyper/GraphemeClusterer.kt
+====================================================================================================
+package com.example.autotyper
+
+import java.text.BreakIterator
+import java.util.Locale
+
+sealed interface TypingStep {
+  val textToCommit: String
+  val representativeGrapheme: String
+
+  data class Single(val grapheme: String) : TypingStep {
+    override val textToCommit: String = grapheme
+    override val representativeGrapheme: String = grapheme
+  }
+
+  data class RepeatedBurst(
+    override val textToCommit: String,
+    override val representativeGrapheme: String,
+    val repeatCount: Int,
+  ) : TypingStep
+}
+
+object GraphemeClusterer {
+
+  const val REPEATED_BURST_THRESHOLD = 5
+
+  fun splitIntoGraphemes(text: String, locale: Locale = Locale.getDefault()): List<String> {
+    if (text.isEmpty()) return emptyList()
+    val iterator = BreakIterator.getCharacterInstance(locale)
+    iterator.setText(text)
+    val result = mutableListOf<String>()
+    var start = iterator.first()
+    var end = iterator.next()
+    while (end != BreakIterator.DONE) {
+      result.add(text.substring(start, end))
+      start = end
+      end = iterator.next()
+    }
+    return result
+  }
+
+  /**
+   * Builds sequential typing steps.
+   * When [collapseRepeatedChars] is enabled and the exact same grapheme repeats more than 5
+   * consecutive times (count > 5), emits a single [TypingStep.RepeatedBurst] so it commits in one
+   * InputConnection call without dropping, reordering, or modifying any character.
+   */
+  fun buildTypingSteps(
+    text: String,
+    collapseRepeatedChars: Boolean,
+    locale: Locale = Locale.getDefault(),
+  ): List<TypingStep> {
+    val graphemes = splitIntoGraphemes(text, locale)
+    if (graphemes.isEmpty()) return emptyList()
+    if (!collapseRepeatedChars) {
+      return graphemes.map { TypingStep.Single(it) }
+    }
+
+    val steps = mutableListOf<TypingStep>()
+    var i = 0
+    val n = graphemes.size
+    while (i < n) {
+      val current = graphemes[i]
+      var j = i + 1
+      while (j < n && graphemes[j] == current) {
+        j++
+      }
+      val runLength = j - i
+      if (runLength > REPEATED_BURST_THRESHOLD) {
+        val combined = buildString(current.length * runLength) {
+          repeat(runLength) { append(current) }
+        }
+        steps.add(
+          TypingStep.RepeatedBurst(
+            textToCommit = combined,
+            representativeGrapheme = current,
+            repeatCount = runLength,
+          )
+        )
+      } else {
+        for (k in i until j) {
+          steps.add(TypingStep.Single(graphemes[k]))
+        }
+      }
+      i = j
+    }
+    return steps
+  }
+}
+
+END FILE: app/src/main/java/com/example/autotyper/GraphemeClusterer.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/autotyper/EditorSendHandler.kt
+====================================================================================================
+package com.example.autotyper
+
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import com.example.data.AdvancedSettings
+import com.example.data.ToolbarSendOverride
+import kotlinx.coroutines.runBlocking
+
+enum class TargetAppFamily {
+  WHATSAPP,
+  TELEGRAM,
+  MESSENGER,
+  GENERIC,
+}
+
+data class EditorCapabilities(
+  val packageName: String,
+  val family: TargetAppFamily,
+  val imeOptions: Int,
+  val actionId: Int,
+  val hasNoEnterAction: Boolean,
+  val isMultiLine: Boolean,
+  val supportsDirectImeAction: Boolean,
+  val fieldId: Int = 0,
+  val inputType: Int = 0,
+)
+
+data class TargetIdentity(
+  val packageName: String,
+  val fieldId: Int,
+  val inputType: Int,
+  val sessionToken: Long = 0L,
+) {
+  fun matchesSameField(other: TargetIdentity): Boolean {
+    if (packageName.isNotEmpty() && other.packageName.isNotEmpty() && packageName != other.packageName) {
+      return false
+    }
+    if (fieldId != 0 && other.fieldId != 0 && fieldId != other.fieldId) {
+      return false
+    }
+    return true
+  }
+}
+
+data class ComposerSnapshot(
+  val fullText: String,
+  val textBeforeCursor: String,
+  val textAfterCursor: String,
+  val selectionStart: Int,
+  val selectionEnd: Int,
+)
+
+sealed interface SendOutcome {
+  data class Sent(val method: String) : SendOutcome
+  data class ManualSendRequired(val reason: String) : SendOutcome
+  data class Failed(val reason: String) : SendOutcome
+}
+
+interface ImeEditorTarget {
+  val capabilities: EditorCapabilities
+  val targetIdentity: TargetIdentity
+    get() =
+      TargetIdentity(
+        packageName = capabilities.packageName,
+        fieldId = capabilities.fieldId,
+        inputType = capabilities.inputType,
+        sessionToken = 0L,
+      )
+
+  fun isConnectionActive(): Boolean
+  fun readComposerSnapshot(): ComposerSnapshot? = null
+  fun commitText(text: String, newCursorPosition: Int = 1): Boolean
+  fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean
+  fun performEditorAction(actionId: Int): Boolean
+  fun sendEnterKeyEvent(): Boolean
+  fun sendDpadLeft(): Boolean
+  fun sendDpadRight(): Boolean
+}
+
+class InputConnectionEditorTarget(
+  private val inputConnectionProvider: () -> InputConnection?,
+  private val editorInfoProvider: () -> EditorInfo?,
+  private val sessionTokenProvider: () -> Long = { 0L },
+) : ImeEditorTarget {
+
+  override val capabilities: EditorCapabilities
+    get() = EditorSendHandler.inspectEditor(editorInfoProvider())
+
+  override val targetIdentity: TargetIdentity
+    get() {
+      val info = editorInfoProvider()
+      return TargetIdentity(
+        packageName = info?.packageName.orEmpty(),
+        fieldId = info?.fieldId ?: 0,
+        inputType = info?.inputType ?: 0,
+        sessionToken = sessionTokenProvider(),
+      )
+    }
+
+  override fun isConnectionActive(): Boolean = inputConnectionProvider() != null
+
+  override fun readComposerSnapshot(): ComposerSnapshot? {
+    val ic = inputConnectionProvider() ?: return null
+    return try {
+      val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+      if (extracted?.text != null) {
+        val full = extracted.text.toString()
+        val start = extracted.selectionStart.coerceIn(0, full.length)
+        val end = extracted.selectionEnd.coerceIn(0, full.length)
+        val before = full.substring(0, start)
+        val after = full.substring(end)
+        ComposerSnapshot(
+          fullText = full,
+          textBeforeCursor = before,
+          textAfterCursor = after,
+          selectionStart = extracted.selectionStart,
+          selectionEnd = extracted.selectionEnd,
+        )
+      } else {
+        val before = ic.getTextBeforeCursor(256, 0)?.toString() ?: return null
+        val after = ic.getTextAfterCursor(64, 0)?.toString().orEmpty()
+        ComposerSnapshot(
+          fullText = before + after,
+          textBeforeCursor = before,
+          textAfterCursor = after,
+          selectionStart = before.length,
+          selectionEnd = before.length,
+        )
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  override fun commitText(text: String, newCursorPosition: Int): Boolean {
+    val ic = inputConnectionProvider() ?: return false
+    return try {
+      ic.commitText(text, newCursorPosition)
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+    val ic = inputConnectionProvider() ?: return false
+    return try {
+      ic.deleteSurroundingText(beforeLength, afterLength)
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  override fun performEditorAction(actionId: Int): Boolean {
+    val ic = inputConnectionProvider() ?: return false
+    return try {
+      ic.performEditorAction(actionId)
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  override fun sendEnterKeyEvent(): Boolean {
+    val ic = inputConnectionProvider() ?: return false
+    return try {
+      val down = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+      val up = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+      down && up
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  override fun sendDpadLeft(): Boolean {
+    val ic = inputConnectionProvider() ?: return false
+    return try {
+      val down = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
+      val up = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT))
+      down && up
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  override fun sendDpadRight(): Boolean {
+    val ic = inputConnectionProvider() ?: return false
+    return try {
+      val down = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+      val up = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT))
+      down && up
+    } catch (_: Exception) {
+      false
+    }
+  }
+}
+
+object EditorSendHandler {
+
+  private val whatsappPackages = setOf("com.whatsapp", "com.whatsapp.w4b")
+  private val telegramPackages =
+    setOf(
+      "org.telegram.messenger",
+      "org.telegram.messenger.web",
+      "org.telegram.plus",
+      "org.thunderdog.challegram",
+    )
+  private val messengerPackages =
+    setOf(
+      "com.facebook.orca",
+      "com.facebook.mlite",
+      "com.facebook.orca.lite",
+    )
+
+  private val whatsappAdapter = WhatsAppSendingAdapter()
+  private val telegramAdapter = TelegramSendingAdapter()
+  private val genericAdapter = GenericSendingAdapter()
+  private val universalAdapter = UniversalAutoSendAdapter()
+
+  fun canKeyboardExecuteSend(caps: EditorCapabilities): Boolean =
+    caps.supportsDirectImeAction || (!caps.hasNoEnterAction && !caps.isMultiLine)
+
+  fun inspectEditor(editorInfo: EditorInfo?): EditorCapabilities {
+    if (editorInfo == null) {
+      return EditorCapabilities(
+        packageName = "",
+        family = TargetAppFamily.GENERIC,
+        imeOptions = 0,
+        actionId = EditorInfo.IME_ACTION_UNSPECIFIED,
+        hasNoEnterAction = true,
+        isMultiLine = false,
+        supportsDirectImeAction = false,
+        fieldId = 0,
+        inputType = 0,
+      )
+    }
+
+    val pkg = editorInfo.packageName.orEmpty()
+    val family =
+      when {
+        pkg in whatsappPackages -> TargetAppFamily.WHATSAPP
+        pkg in telegramPackages || pkg.startsWith("org.telegram") -> TargetAppFamily.TELEGRAM
+        pkg in messengerPackages -> TargetAppFamily.MESSENGER
+        else -> TargetAppFamily.GENERIC
+      }
+
+    val imeOptions = editorInfo.imeOptions
+    val actionId = imeOptions and EditorInfo.IME_MASK_ACTION
+    val hasNoEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+    val isMultiLine = (editorInfo.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+    val sendableAction =
+      actionId == EditorInfo.IME_ACTION_SEND ||
+        actionId == EditorInfo.IME_ACTION_GO ||
+        actionId == EditorInfo.IME_ACTION_SEARCH ||
+        actionId == EditorInfo.IME_ACTION_DONE
+    val supportsDirectImeAction = sendableAction && !hasNoEnterAction
+
+    return EditorCapabilities(
+      packageName = pkg,
+      family = family,
+      imeOptions = imeOptions,
+      actionId = actionId,
+      hasNoEnterAction = hasNoEnterAction,
+      isMultiLine = isMultiLine,
+      supportsDirectImeAction = supportsDirectImeAction,
+      fieldId = editorInfo.fieldId,
+      inputType = editorInfo.inputType,
+    )
+  }
+
+  /**
+   * Independent per-app send dispatcher using dedicated WhatsApp, Telegram, and Generic adapters.
+   */
+  suspend fun attemptSendAsync(
+    target: ImeEditorTarget,
+    settings: AdvancedSettings,
+    toolbarOverride: ToolbarSendOverride = ToolbarSendOverride.BY_APP_PROFILE,
+    sentenceText: String = "",
+    verifyPollDelayMs: Long = 20L,
+    onKeyboardSendDispatched: () -> Unit = {},
+  ): SendOutcome {
+    if (!target.isConnectionActive()) {
+      return SendOutcome.Failed("فُقد الاتصال بحقل الإدخال قبل الإرسال.")
+    }
+    if (toolbarOverride == ToolbarSendOverride.MANUAL_ONLY) {
+      return SendOutcome.ManualSendRequired("وضع الإرسال اليدوي مفعل. اضغط إرسال ثم استكمال.")
+    }
+
+    val caps = target.capabilities
+    if (settings.universalAutoSendEnabled) {
+      return universalAdapter.send(
+        target = target,
+        caps = caps,
+        sentenceText = sentenceText,
+        verifyPollDelayMs = verifyPollDelayMs,
+        onKeyboardSendDispatched = onKeyboardSendDispatched,
+      )
+    }
+
+    val adapter: AppSendingAdapter =
+      when (caps.family) {
+        TargetAppFamily.WHATSAPP -> whatsappAdapter
+        TargetAppFamily.TELEGRAM -> telegramAdapter
+        TargetAppFamily.MESSENGER,
+        TargetAppFamily.GENERIC -> genericAdapter
+      }
+    return adapter.send(
+      target = target,
+      caps = caps,
+      settings = settings,
+      sentenceText = sentenceText,
+      verifyPollDelayMs = verifyPollDelayMs,
+    )
+  }
+
+  fun attemptSend(
+    target: ImeEditorTarget,
+    settings: AdvancedSettings,
+    toolbarOverride: ToolbarSendOverride = ToolbarSendOverride.BY_APP_PROFILE,
+    sentenceText: String = "",
+  ): SendOutcome =
+    runBlocking {
+      attemptSendAsync(
+        target = target,
+        settings = settings,
+        toolbarOverride = toolbarOverride,
+        sentenceText = sentenceText,
+        verifyPollDelayMs = 0L,
+      )
+    }
+}
+
+END FILE: app/src/main/java/com/example/autotyper/EditorSendHandler.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/data/SpeedManager.kt
+====================================================================================================
+package com.example.data
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class SpeedManager(
+  private val dataStore: AppPreferencesDataStore,
+  private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+  private val _speedConfig = MutableStateFlow(SpeedConfig())
+  val speedConfig: StateFlow<SpeedConfig> = _speedConfig.asStateFlow()
+
+  init {
+    scope.launch {
+      dataStore.speedConfigFlow.collect { config ->
+        _speedConfig.value = config
+      }
+    }
+  }
+
+  val activeSpeedMs: Int
+    get() = _speedConfig.value.activeSpeedMs
+
+  suspend fun updateSlot(slotIndex: Int, valueMs: Int) {
+    if (slotIndex !in 0 until SpeedConfig.SLOT_COUNT) return
+    val clamped = SpeedConfig.clampSpeed(valueMs)
+    val updatedSlots =
+      _speedConfig.value.slots.toMutableList().apply { this[slotIndex] = clamped }
+    _speedConfig.value = _speedConfig.value.copy(slots = updatedSlots)
+    dataStore.updateSpeedSlot(slotIndex, clamped)
+  }
+
+  suspend fun selectSlot(slotIndex: Int) {
+    val safeIndex = slotIndex.coerceIn(0, SpeedConfig.SLOT_COUNT - 1)
+    _speedConfig.value = _speedConfig.value.copy(selectedSlotIndex = safeIndex)
+    dataStore.selectSpeedSlot(safeIndex)
+  }
+
+  suspend fun cycleNextSlot(): Int {
+    val next = (_speedConfig.value.selectedSlotIndex + 1) % SpeedConfig.SLOT_COUNT
+    selectSlot(next)
+    return next
+  }
+
+  suspend fun resetDefaults() {
+    _speedConfig.value = SpeedConfig()
+    for (i in 0 until SpeedConfig.SLOT_COUNT) {
+      dataStore.updateSpeedSlot(i, SpeedConfig.DEFAULT_SLOTS[i])
+    }
+    dataStore.selectSpeedSlot(SpeedConfig.DEFAULT_SELECTED_SLOT)
+  }
+}
+
+END FILE: app/src/main/java/com/example/data/SpeedManager.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/data/ScriptSplitter.kt
+====================================================================================================
+package com.example.data
+
+object ScriptSplitter {
+
+  private val SENTENCE_TERMINATORS = setOf('.', '!', '?', '؟', '۔')
+  private val CLOSING_QUOTES_OR_PARENS = setOf('"', '\'', ')', ']', '»', '”', '’')
+
+  /**
+   * Splits raw script text into ordered, non-empty sentences or lines.
+   * - Never loses punctuation.
+   * - Never duplicates or skips sentences.
+   * - Preserves exact original order.
+   */
+  fun split(rawContent: String, splitBySentencePunctuation: Boolean = true): List<String> {
+    if (rawContent.isBlank()) return emptyList()
+
+    val lines = rawContent.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+    val result = mutableListOf<String>()
+
+    for (rawLine in lines) {
+      val trimmedLine = rawLine.trim()
+      if (trimmedLine.isEmpty()) continue
+
+      if (!splitBySentencePunctuation) {
+        result.add(trimmedLine)
+        continue
+      }
+
+      var start = 0
+      var i = 0
+      val len = trimmedLine.length
+      while (i < len) {
+        val ch = trimmedLine[i]
+        if (ch in SENTENCE_TERMINATORS) {
+          // Consume consecutive terminators (e.g., "..." or "?!") and trailing closing quotes.
+          var end = i + 1
+          while (end < len && (trimmedLine[end] in SENTENCE_TERMINATORS || trimmedLine[end] in CLOSING_QUOTES_OR_PARENS)) {
+            end++
+          }
+          // Only split if at end of line OR followed by whitespace.
+          if (end == len || trimmedLine[end].isWhitespace()) {
+            val segment = trimmedLine.substring(start, end).trim()
+            if (segment.isNotEmpty()) {
+              result.add(segment)
+            }
+            var nextStart = end
+            while (nextStart < len && trimmedLine[nextStart].isWhitespace()) {
+              nextStart++
+            }
+            start = nextStart
+            i = nextStart
+            continue
+          }
+        }
+        i++
+      }
+
+      if (start < len) {
+        val tail = trimmedLine.substring(start).trim()
+        if (tail.isNotEmpty()) {
+          result.add(tail)
+        }
+      }
+    }
+
+    return result
+  }
+}
+
+END FILE: app/src/main/java/com/example/data/ScriptSplitter.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/data/AppModels.kt
+====================================================================================================
+package com.example.data
+
+import java.util.UUID
+
+enum class SectionKind(val displayName: String, val arabicName: String) {
+  MAIN_SCRIPTS("السكريبتات الرئيسية", "السكريبتات الرئيسية"),
+  QUICK_REPLIES("الردود السريعة", "الردود السريعة"),
+  URGENT_REPLIES("الردود العاجلة", "الردود العاجلة"),
+  GREETINGS("الترحيب", "الترحيب"),
+  ENDINGS("الخاتمة", "الخاتمة"),
+  CUSTOM("الأقسام المخصصة", "الأقسام المخصصة"),
+}
+
+data class ScriptFolder(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val createdAt: Long = System.currentTimeMillis(),
+  val kind: SectionKind = SectionKind.CUSTOM,
+  val orderIndex: Int = 0,
+  val defaultScriptId: String? = null,
+) {
+  val isBuiltIn: Boolean
+    get() = id in BUILT_IN_IDS
+
+  companion object {
+    const val DEFAULT_FOLDER_ID = "folder_default"
+    const val DEFAULT_FOLDER_NAME = "السكريبتات الرئيسية"
+    const val QUICK_REPLIES_ID = "section_quick_replies"
+    const val URGENT_REPLIES_ID = "section_urgent_replies"
+    const val GREETINGS_ID = "section_greetings"
+    const val ENDINGS_ID = "section_endings"
+
+    val BUILT_IN_IDS =
+      setOf(
+        DEFAULT_FOLDER_ID,
+        QUICK_REPLIES_ID,
+        URGENT_REPLIES_ID,
+        GREETINGS_ID,
+        ENDINGS_ID,
+      )
+
+    fun defaultSections(): List<ScriptFolder> =
+      listOf(
+        ScriptFolder(
+          id = DEFAULT_FOLDER_ID,
+          name = "السكريبتات الرئيسية",
+          createdAt = 0L,
+          kind = SectionKind.MAIN_SCRIPTS,
+          orderIndex = 0,
+        ),
+        ScriptFolder(
+          id = QUICK_REPLIES_ID,
+          name = "الردود السريعة",
+          createdAt = 1L,
+          kind = SectionKind.QUICK_REPLIES,
+          orderIndex = 1,
+        ),
+        ScriptFolder(
+          id = URGENT_REPLIES_ID,
+          name = "الردود العاجلة",
+          createdAt = 2L,
+          kind = SectionKind.URGENT_REPLIES,
+          orderIndex = 2,
+        ),
+        ScriptFolder(
+          id = GREETINGS_ID,
+          name = "الترحيب",
+          createdAt = 3L,
+          kind = SectionKind.GREETINGS,
+          orderIndex = 3,
+        ),
+        ScriptFolder(
+          id = ENDINGS_ID,
+          name = "الخاتمة",
+          createdAt = 4L,
+          kind = SectionKind.ENDINGS,
+          orderIndex = 4,
+        ),
+      )
+
+    val DEFAULT_SAMPLE_QUICK_REPLIES: List<Pair<String, String>> =
+      listOf(
+        "أهلًا بيك" to "أهلًا بيك.",
+        "هرد عليك بعد شوية" to "هرد عليك بعد شوية.",
+        "تمام، وصلت فكرتك" to "تمام، وصلت فكرتك.",
+        "ابعتلي التفاصيل" to "ابعتلي التفاصيل.",
+      )
+  }
+}
+
+data class ScriptItem(
+  val id: String = UUID.randomUUID().toString(),
+  val title: String,
+  val rawContent: String,
+  val updatedAt: Long = System.currentTimeMillis(),
+  val folderId: String = ScriptFolder.DEFAULT_FOLDER_ID,
+)
+
+data class SpeedConfig(
+  val slots: List<Int> = DEFAULT_SLOTS,
+  val selectedSlotIndex: Int = DEFAULT_SELECTED_SLOT,
+) {
+  val activeSpeedMs: Int
+    get() = slots.getOrElse(selectedSlotIndex) { DEFAULT_SLOTS[DEFAULT_SELECTED_SLOT] }
+
+  companion object {
+    const val SLOT_COUNT = 5
+    const val MIN_SPEED_MS = 0
+    const val MAX_SPEED_MS = 1000
+    const val DEFAULT_SELECTED_SLOT = 1
+    val DEFAULT_SLOTS = listOf(0, 8, 15, 32, 78)
+
+    fun clampSpeed(value: Int): Int = value.coerceIn(MIN_SPEED_MS, MAX_SPEED_MS)
+  }
+}
+
+enum class ToolbarSendOverride {
+  BY_APP_PROFILE,
+  MANUAL_ONLY,
+}
+
+data class AdvancedSettings(
+  val splitBySentencePunctuation: Boolean = true,
+  val resetProgressOnStop: Boolean = false,
+  val collapseRepeatedCharsEnabled: Boolean = true,
+  val whatsappAutoSendEnabled: Boolean = true,
+  val telegramSendEnabled: Boolean = true,
+  val otherAppsAutoSendEnabled: Boolean = true,
+  val enterFallbackWhenNoImeSend: Boolean = false,
+  val visualKeyFeedbackEnabled: Boolean = true,
+  val hapticFeedbackEnabled: Boolean = false,
+  val universalAutoSendEnabled: Boolean = false,
+)
+
+data class ScriptLibraryState(
+  val scripts: List<ScriptItem> = emptyList(),
+  val activeScriptId: String? = null,
+  val currentSentenceIndex: Int = 0,
+  val splitBySentencePunctuation: Boolean = true,
+  val folders: List<ScriptFolder> = ScriptFolder.defaultSections(),
+  val activeFolderId: String = ScriptFolder.DEFAULT_FOLDER_ID,
+) {
+  val activeScript: ScriptItem?
+    get() = scripts.firstOrNull { it.id == activeScriptId } ?: scripts.firstOrNull()
+
+  val sectionsOrdered: List<ScriptFolder>
+    get() = folders.sortedBy { it.orderIndex }
+
+  val activeFolder: ScriptFolder
+    get() = folders.firstOrNull { it.id == activeFolderId } ?: folders.first()
+
+  val scriptsInActiveFolder: List<ScriptItem>
+    get() = scripts.filter { it.folderId == activeFolder.id }
+
+  val quickReplyScripts: List<ScriptItem>
+    get() = scripts.filter { it.folderId == ScriptFolder.QUICK_REPLIES_ID }
+
+  val urgentReplyScripts: List<ScriptItem>
+    get() = scripts.filter { it.folderId == ScriptFolder.URGENT_REPLIES_ID }
+
+  fun scriptsInFolder(folderId: String): List<ScriptItem> =
+    scripts.filter { it.folderId == folderId }
+
+  fun defaultScriptForFolder(folderId: String): ScriptItem? {
+    val folder = folders.firstOrNull { it.id == folderId }
+    val explicitId = folder?.defaultScriptId
+    if (explicitId != null) {
+      scripts.firstOrNull { it.id == explicitId && it.folderId == folderId }?.let { return it }
+    }
+    return scripts.firstOrNull { it.folderId == folderId }
+  }
+
+  val activeSentences: List<String>
+    get() {
+      val script = activeScript ?: return emptyList()
+      return ScriptSplitter.split(script.rawContent, splitBySentencePunctuation)
+    }
+}
+
+END FILE: app/src/main/java/com/example/data/AppModels.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/keyboard/SwiftKeyAutoTyperImeService.kt
+====================================================================================================
+package com.example.keyboard
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.inputmethodservice.InputMethodService
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.example.ArabicTyperApplication
+import com.example.MainActivity
+import com.example.autotyper.AutoTyperEngine
+import com.example.autotyper.EditorSendHandler
+import com.example.autotyper.ImeEditorTarget
+import com.example.autotyper.InputConnectionEditorTarget
+import com.example.autotyper.SendOutcome
+import com.example.data.AdvancedSettings
+import com.example.data.AppPreferencesDataStore
+import com.example.data.CustomizableVirtualButton
+import com.example.data.ExternalShortcutManager
+import com.example.data.ScriptManager
+import com.example.data.SpeedManager
+import com.example.data.VirtualButtonMode
+import com.example.otg.ExternalKeyboardMonitor
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class SwiftKeyAutoTyperImeService :
+  InputMethodService(),
+  LifecycleOwner,
+  ViewModelStoreOwner,
+  SavedStateRegistryOwner {
+
+  private val lifecycleRegistry = LifecycleRegistry(this)
+  private val store = ViewModelStore()
+  private val savedStateRegistryController = SavedStateRegistryController.create(this)
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+  override val lifecycle: Lifecycle
+    get() = lifecycleRegistry
+
+  override val viewModelStore: ViewModelStore
+    get() = store
+
+  override val savedStateRegistry: SavedStateRegistry
+    get() = savedStateRegistryController.savedStateRegistry
+
+  private lateinit var speedManager: SpeedManager
+  private lateinit var scriptManager: ScriptManager
+  private lateinit var dataStore: AppPreferencesDataStore
+  private lateinit var autoTyperEngine: AutoTyperEngine
+  private lateinit var externalShortcutManager: ExternalShortcutManager
+  private lateinit var externalKeyboardMonitor: ExternalKeyboardMonitor
+
+  private var currentLayoutMode: KeyboardLayoutMode = KeyboardLayoutMode.ARABIC
+  private var currentEditorImeAction: Int by mutableStateOf(EditorInfo.IME_ACTION_SEND)
+  private var advancedSettings: AdvancedSettings = AdvancedSettings()
+
+  private val editorSessionToken = AtomicLong(1L)
+  private val consumedExternalKeys = mutableSetOf<Long>()
+
+  private val editorTarget: ImeEditorTarget by lazy {
+    InputConnectionEditorTarget(
+      inputConnectionProvider = { currentInputConnection },
+      editorInfoProvider = { currentInputEditorInfo },
+      sessionTokenProvider = { editorSessionToken.get() },
+    )
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    savedStateRegistryController.performRestore(null)
+    lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+
+    val app = application as ArabicTyperApplication
+    speedManager = app.speedManager
+    scriptManager = app.scriptManager
+    dataStore = app.preferencesDataStore
+    autoTyperEngine = app.autoTyperEngine
+    externalShortcutManager = app.externalShortcutManager
+    externalKeyboardMonitor = app.externalKeyboardMonitor
+
+    serviceScope.launch {
+      dataStore.advancedSettingsFlow.collect { settings -> advancedSettings = settings }
+    }
+  }
+
+  override fun onCreateInputView(): View {
+    val decorView = window?.window?.decorView
+    if (decorView != null) {
+      decorView.setViewTreeLifecycleOwner(this)
+      decorView.setViewTreeViewModelStoreOwner(this)
+      decorView.setViewTreeSavedStateRegistryOwner(this)
+    }
+
+    lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+    lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
+    return ComposeView(this).apply {
+      setViewTreeLifecycleOwner(this@SwiftKeyAutoTyperImeService)
+      setViewTreeViewModelStoreOwner(this@SwiftKeyAutoTyperImeService)
+      setViewTreeSavedStateRegistryOwner(this@SwiftKeyAutoTyperImeService)
+      setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+
+      setContent {
+        val snapshot by autoTyperEngine.snapshot.collectAsStateWithLifecycle()
+        val speedConfig by speedManager.speedConfig.collectAsStateWithLifecycle()
+        val libraryState by scriptManager.libraryState.collectAsStateWithLifecycle()
+
+        SwiftKeyKeyboardRoot(
+          snapshot = snapshot,
+          speedConfig = speedConfig,
+          libraryState = libraryState,
+          editorImeAction = currentEditorImeAction,
+          clipboardPreviewProvider = { readSystemClipboardPreview() },
+          onCommitText = { text ->
+            performOptionalHaptic(this)
+            currentInputConnection?.commitText(text, 1)
+          },
+          onBackspace = {
+            performOptionalHaptic(this)
+            handleBackspace()
+          },
+          onEnterOrSend = {
+            performOptionalHaptic(this)
+            handleEnterOrSend()
+          },
+          onCursorLeft = {
+            editorTarget.sendDpadLeft()
+          },
+          onCursorRight = {
+            editorTarget.sendDpadRight()
+          },
+          onHideKeyboard = {
+            requestHideSelf(0)
+          },
+          onSearchStartPressed = {
+            autoTyperEngine.onVirtualButtonPressed(
+              button = com.example.data.CustomizableVirtualButton.TOOLBAR_SEARCH,
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+            ) {
+              autoTyperEngine.onSearchStartPressed(
+                targetProvider = { if (currentInputConnection != null) editorTarget else null },
+                currentLayoutProvider = { currentLayoutMode },
+              )
+            }
+          },
+          onMicPauseResumePressed = {
+            autoTyperEngine.onVirtualButtonPressed(
+              button = com.example.data.CustomizableVirtualButton.TOOLBAR_MIC,
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+            ) {
+              autoTyperEngine.onMicPauseResumePressed(
+                targetProvider = { if (currentInputConnection != null) editorTarget else null },
+                currentLayoutProvider = { currentLayoutMode },
+              )
+            }
+          },
+          onStopFinalPressed = {
+            autoTyperEngine.onVirtualButtonPressed(
+              button = com.example.data.CustomizableVirtualButton.TOOLBAR_HUB,
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+            ) {
+              autoTyperEngine.stop()
+            }
+          },
+          onCycleAppSendMode = {
+            val binding =
+              externalShortcutManager.resolveVirtualButtonBinding(
+                CustomizableVirtualButton.TOOLBAR_TRANSLATE
+              )
+            if (binding.mode == VirtualButtonMode.RUN_ASSIGNED_QUICK_REPLY || binding.customAction != null) {
+              var resultLabel = ""
+              autoTyperEngine.onVirtualButtonPressed(
+                button = CustomizableVirtualButton.TOOLBAR_TRANSLATE,
+                targetProvider = { if (currentInputConnection != null) editorTarget else null },
+                currentLayoutProvider = { currentLayoutMode },
+              ) {
+                resultLabel =
+                  autoTyperEngine.onCycleAppSendMode(
+                    if (currentInputConnection != null) editorTarget else null
+                  )
+              }
+              resultLabel
+            } else {
+              autoTyperEngine.onCycleAppSendMode(
+                if (currentInputConnection != null) editorTarget else null
+              )
+            }
+          },
+          onDirectPasteScript = {
+            val binding =
+              externalShortcutManager.resolveVirtualButtonBinding(
+                CustomizableVirtualButton.TOOLBAR_CLIPBOARD
+              )
+            if (binding.mode == VirtualButtonMode.RUN_ASSIGNED_QUICK_REPLY || binding.customAction != null) {
+              autoTyperEngine.onVirtualButtonPressed(
+                button = CustomizableVirtualButton.TOOLBAR_CLIPBOARD,
+                targetProvider = { if (currentInputConnection != null) editorTarget else null },
+                currentLayoutProvider = { currentLayoutMode },
+              ) {}
+              "__ENGINE_HANDLED__"
+            } else {
+              pastePreparedOrClipboardText()
+            }
+          },
+          onCycleSpeedSlot = {
+            serviceScope.launch { speedManager.cycleNextSlot() }
+          },
+          onSelectSpeedSlot = { idx ->
+            serviceScope.launch { speedManager.selectSlot(idx) }
+          },
+          onStartAutoType = {
+            autoTyperEngine.start(
+              fromBeginning = false,
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+            )
+          },
+          onPauseAutoType = {
+            autoTyperEngine.requestPause()
+          },
+          onResumeAutoType = {
+            autoTyperEngine.resume(
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+            )
+          },
+          onStopAutoType = {
+            autoTyperEngine.stop()
+          },
+          onSelectScript = { scriptId ->
+            serviceScope.launch { scriptManager.selectScript(scriptId) }
+          },
+          onInterruptWithScript = { scriptId ->
+            serviceScope.launch {
+              autoTyperEngine.requestInterruptWithScript(
+                scriptId = scriptId,
+                targetProvider = { if (currentInputConnection != null) editorTarget else null },
+                currentLayoutProvider = { currentLayoutMode },
+              )
+            }
+          },
+          onDismissOverlayRequest = {
+            autoTyperEngine.clearOverlayRequest()
+          },
+          onMoreButtonPressed = { defaultToggle ->
+            autoTyperEngine.onVirtualButtonPressed(
+              button = CustomizableVirtualButton.TOOLBAR_MORE,
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+              defaultHandler = defaultToggle,
+            )
+          },
+          onStickerButtonPressed = { defaultToggle ->
+            autoTyperEngine.onVirtualButtonPressed(
+              button = CustomizableVirtualButton.TOOLBAR_STICKER,
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+              defaultHandler = defaultToggle,
+            )
+          },
+          onSearchScripts = { query ->
+            scriptManager.searchScripts(query)
+          },
+          onTriggerEditorSearch = {
+            currentInputConnection?.performEditorAction(EditorInfo.IME_ACTION_SEARCH)
+          },
+          onOpenAppSettings = {
+            val intent =
+              Intent(this@SwiftKeyAutoTyperImeService, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+              }
+            startActivity(intent)
+          },
+          onManualLayoutChanged = { mode ->
+            currentLayoutMode = mode
+          },
+        )
+      }
+    }
+  }
+
+  override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+    super.onStartInput(attribute, restarting)
+    editorSessionToken.incrementAndGet()
+  }
+
+  override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
+    super.onStartInputView(editorInfo, restarting)
+    editorSessionToken.incrementAndGet()
+    lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    val caps = EditorSendHandler.inspectEditor(editorInfo)
+    currentEditorImeAction = caps.actionId
+  }
+
+  override fun onUpdateSelection(
+    oldSelStart: Int,
+    oldSelEnd: Int,
+    newSelStart: Int,
+    newSelEnd: Int,
+    candidatesStart: Int,
+    candidatesEnd: Int,
+  ) {
+    super.onUpdateSelection(
+      oldSelStart,
+      oldSelEnd,
+      newSelStart,
+      newSelEnd,
+      candidatesStart,
+      candidatesEnd,
+    )
+  }
+
+  override fun onFinishInputView(finishingInput: Boolean) {
+    super.onFinishInputView(finishingInput)
+    if (autoTyperEngine.snapshot.value.isRunningOrPauseRequested) {
+      autoTyperEngine.stop()
+    }
+  }
+
+  override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    if (event != null && ExternalKeyboardMonitor.isExternalKeyEvent(event)) {
+      val match = externalShortcutManager.matchKeyEvent(event)
+      if (match != null) {
+        if (event.repeatCount == 0) {
+          consumedExternalKeys.add(keySignature(event))
+          serviceScope.launch {
+            autoTyperEngine.executeExternalAction(
+              action = match.action,
+              targetScriptId = match.targetScriptId,
+              targetFolderId = match.targetFolderId,
+              sectionBehaviorOverride = match.sectionBehavior,
+              targetProvider = { if (currentInputConnection != null) editorTarget else null },
+              currentLayoutProvider = { currentLayoutMode },
+            )
+          }
+        }
+        return true
+      }
+    }
+    return super.onKeyDown(keyCode, event)
+  }
+
+  override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+    if (event != null && consumedExternalKeys.remove(keySignature(event))) {
+      return true
+    }
+    return super.onKeyUp(keyCode, event)
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+  }
+
+  override fun onDestroy() {
+    autoTyperEngine.stop()
+    serviceScope.cancel()
+    lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+    lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+    lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+    store.clear()
+    super.onDestroy()
+  }
+
+  private fun keySignature(event: KeyEvent): Long =
+    (event.deviceId.toLong() shl 32) or (event.keyCode.toLong() and 0xFFFFFFFFL)
+
+  private fun pastePreparedOrClipboardText(): String? {
+    val ic = currentInputConnection ?: return null
+    val lib = scriptManager.libraryState.value
+    val activeScript = lib.activeScript
+    if (activeScript != null && activeScript.rawContent.isNotBlank()) {
+      ic.commitText(activeScript.rawContent, 1)
+      return "تم اللصق: ${activeScript.title}"
+    }
+    val clipText = readSystemClipboardPreview()
+    if (!clipText.isNullOrBlank()) {
+      ic.commitText(clipText, 1)
+      return "تم لصق الحافظة"
+    }
+    return null
+  }
+
+  private fun handleBackspace() {
+    val ic = currentInputConnection ?: return
+    val selected = ic.getSelectedText(0)
+    if (!selected.isNullOrEmpty()) {
+      ic.commitText("", 1)
+    } else {
+      ic.deleteSurroundingText(1, 0)
+    }
+  }
+
+  private fun handleEnterOrSend() {
+    val ic = currentInputConnection ?: return
+    val caps = EditorSendHandler.inspectEditor(currentInputEditorInfo)
+    if (caps.supportsDirectImeAction) {
+      val outcome =
+        EditorSendHandler.attemptSend(
+          target = editorTarget,
+          settings = advancedSettings,
+        )
+      if (outcome is SendOutcome.Sent) return
+    }
+    if (caps.isMultiLine || caps.hasNoEnterAction) {
+      ic.commitText("\n", 1)
+    } else {
+      editorTarget.sendEnterKeyEvent()
+    }
+  }
+
+  private fun readSystemClipboardPreview(): String? {
+    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = cm.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0).coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }
+  }
+
+  private fun performOptionalHaptic(view: View) {
+    if (advancedSettings.hapticFeedbackEnabled) {
+      view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+  }
+}
+
+END FILE: app/src/main/java/com/example/keyboard/SwiftKeyAutoTyperImeService.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/java/com/example/autotyper/AppSendingAdapters.kt
+====================================================================================================
+package com.example.autotyper
+
+import android.view.inputmethod.EditorInfo
+import com.example.data.AdvancedSettings
+import kotlinx.coroutines.delay
+
+interface AppSendingAdapter {
+  suspend fun send(
+    target: ImeEditorTarget,
+    caps: EditorCapabilities,
+    settings: AdvancedSettings,
+    sentenceText: String,
+    verifyPollDelayMs: Long = 20L,
+  ): SendOutcome
+}
+
+/**
+ * Independent WhatsApp sending adapter:
+ * - Supports WhatsApp IME_ACTION_SEND (when enabled) or safe Enter fallback.
+ * - Waits cleanly for WhatsApp's composer to finish clearing before returning Sent, preventing
+ *   sentence N+1's first 1-2 characters from being wiped by async EditText.setText("").
+ */
+class WhatsAppSendingAdapter : AppSendingAdapter {
+
+  override suspend fun send(
+    target: ImeEditorTarget,
+    caps: EditorCapabilities,
+    settings: AdvancedSettings,
+    sentenceText: String,
+    verifyPollDelayMs: Long,
+  ): SendOutcome {
+    if (!settings.whatsappAutoSendEnabled) {
+      return SendOutcome.ManualSendRequired(
+        "الإرسال التلقائي في WhatsApp متوقف. اضغط إرسال يدويًا ثم استكمال."
+      )
+    }
+
+    val beforeSnapshot = target.readComposerSnapshot()
+
+    if (caps.supportsDirectImeAction) {
+      val performed = target.performEditorAction(caps.actionId)
+      if (!performed || !target.isConnectionActive()) {
+        return SendOutcome.Failed("تعذر تنفيذ إجراء الإرسال في WhatsApp.")
+      }
+      awaitComposerSettled(
+        target = target,
+        beforeText = beforeSnapshot?.fullText,
+        sentenceText = sentenceText,
+        pollDelayMs = verifyPollDelayMs,
+      )
+      return SendOutcome.Sent("إرسال WhatsApp مباشر")
+    }
+
+    if (settings.enterFallbackWhenNoImeSend && !caps.hasNoEnterAction) {
+      val enterOk = target.sendEnterKeyEvent()
+      if (!enterOk || !target.isConnectionActive()) {
+        return SendOutcome.Failed("تعذر الإرسال بمفتاح الإدخال في WhatsApp.")
+      }
+      awaitComposerSettled(
+        target = target,
+        beforeText = beforeSnapshot?.fullText,
+        sentenceText = sentenceText,
+        pollDelayMs = verifyPollDelayMs,
+      )
+      return SendOutcome.Sent("إرسال WhatsApp بمفتاح الإدخال")
+    }
+
+    return SendOutcome.ManualSendRequired(
+      "خيار الإرسال بمفتاح الإدخال غير مفعل في WhatsApp. أرسل يدويًا ثم اضغط استكمال."
+    )
+  }
+
+  private suspend fun awaitComposerSettled(
+    target: ImeEditorTarget,
+    beforeText: String?,
+    sentenceText: String,
+    pollDelayMs: Long,
+  ) {
+    if (beforeText == null || sentenceText.isEmpty()) return
+    val maxAttempts = if (pollDelayMs <= 0L) 3 else 10
+    for (attempt in 0 until maxAttempts) {
+      val after = target.readComposerSnapshot() ?: return
+      if (after.fullText.isEmpty() || !after.fullText.contains(sentenceText)) {
+        return
+      }
+      if (attempt < maxAttempts - 1 && pollDelayMs > 0L) {
+        delay(pollDelayMs)
+      }
+    }
+  }
+}
+
+/**
+ * Independent Telegram sending adapter:
+ * - Never uses Root or Accessibility Service.
+ * - Never assumes performEditorAction(...) == true means Telegram sent the message.
+ * - Never assumes a single empty snapshot alone is sufficient without checking stability and
+ *   verifying Enter did not merely insert a newline ("\n").
+ * - Stops safely without advancing if the message remains in Telegram's composer, preventing
+ *   message piling or duplicate sends.
+ */
+class TelegramSendingAdapter : AppSendingAdapter {
+
+  override suspend fun send(
+    target: ImeEditorTarget,
+    caps: EditorCapabilities,
+    settings: AdvancedSettings,
+    sentenceText: String,
+    verifyPollDelayMs: Long,
+  ): SendOutcome {
+    if (!settings.telegramSendEnabled) {
+      return SendOutcome.ManualSendRequired(
+        "وضع الإرسال التلقائي في Telegram متوقف. أرسل يدويًا ثم اضغط استكمال."
+      )
+    }
+
+    // Check if Telegram composer explicitly blocks Enter/IME sending (default when Send by Enter is OFF)
+    if (caps.hasNoEnterAction || (caps.actionId != EditorInfo.IME_ACTION_SEND && caps.isMultiLine)) {
+      return SendOutcome.ManualSendRequired(
+        "حقل الكتابة في Telegram يمنع الإرسال المباشر. أرسل يدويًا أو فعّل الإرسال بمفتاح الإدخال من إعدادات Telegram."
+      )
+    }
+
+    val beforeSnapshot = target.readComposerSnapshot()
+    val supportsSendAction = caps.actionId == EditorInfo.IME_ACTION_SEND && !caps.hasNoEnterAction
+
+    var actionMethod: String? = null
+    if (supportsSendAction) {
+      val performed = target.performEditorAction(EditorInfo.IME_ACTION_SEND)
+      if (!performed || !target.isConnectionActive()) {
+        return SendOutcome.Failed(
+          "رفض Telegram أمر الإرسال المباشر. تم الاحتفاظ بالرسالة في مربع الكتابة."
+        )
+      }
+      actionMethod = "إرسال Telegram المباشر"
+    } else if (!caps.hasNoEnterAction && (!caps.isMultiLine || settings.enterFallbackWhenNoImeSend)) {
+      val enterOk = target.sendEnterKeyEvent()
+      if (!enterOk || !target.isConnectionActive()) {
+        return SendOutcome.Failed("تعذر الإرسال في Telegram بمفتاح الإدخال. تم الاحتفاظ بالرسالة.")
+      }
+      actionMethod = "إرسال Telegram الآمن"
+    } else {
+      return SendOutcome.ManualSendRequired(
+        "لا يدعم مربع الكتابة في Telegram الإرسال المباشر حاليًا. أرسل يدويًا ثم اضغط استكمال."
+      )
+    }
+
+    // Verify composer state transition when target exposes text snapshots
+    if (beforeSnapshot != null) {
+      val verified =
+        verifyComposerTransition(
+          target = target,
+          beforeSnapshot = beforeSnapshot,
+          sentenceText = sentenceText,
+          pollDelayMs = verifyPollDelayMs,
+        )
+
+      if (verified is SendVerification.NewlineInserted) {
+        return SendOutcome.Failed(
+          "تم إدراج سطر جديد في Telegram بدلًا من الإرسال. فعّل الإرسال بمفتاح الإدخال داخل Telegram أو أرسل يدويًا."
+        )
+      }
+
+      if (verified is SendVerification.StillPresent) {
+        if (supportsSendAction &&
+          settings.enterFallbackWhenNoImeSend &&
+          !caps.hasNoEnterAction
+        ) {
+          val enterOk = target.sendEnterKeyEvent()
+          if (enterOk && target.isConnectionActive()) {
+            val reVerified =
+              verifyComposerTransition(
+                target = target,
+                beforeSnapshot = beforeSnapshot,
+                sentenceText = sentenceText,
+                pollDelayMs = verifyPollDelayMs,
+              )
+            if (reVerified is SendVerification.ConfirmedCleared) {
+              return SendOutcome.Sent("تم التحقق من إرسال Telegram")
+            }
+            if (reVerified is SendVerification.NewlineInserted) {
+              return SendOutcome.Failed(
+                "تم إدراج سطر جديد في Telegram بدلًا من الإرسال. فعّل الإرسال بمفتاح الإدخال داخل إعدادات Telegram."
+              )
+            }
+          }
+        }
+        return SendOutcome.Failed(
+          "لم يقم Telegram بإرسال ومسح الرسالة بعد ($actionMethod). تم الإيقاف بأمان لمنع تكدس الرسائل."
+        )
+      }
+    }
+
+    return SendOutcome.Sent(actionMethod)
+  }
+
+  private sealed interface SendVerification {
+    data object ConfirmedCleared : SendVerification
+    data object NewlineInserted : SendVerification
+    data object StillPresent : SendVerification
+  }
+
+  private suspend fun verifyComposerTransition(
+    target: ImeEditorTarget,
+    beforeSnapshot: ComposerSnapshot,
+    sentenceText: String,
+    pollDelayMs: Long,
+  ): SendVerification {
+    val maxPolls = if (pollDelayMs <= 0L) 3 else 12
+    val beforeText = beforeSnapshot.fullText
+    var consecutiveClearedChecks = 0
+
+    for (attempt in 0 until maxPolls) {
+      val after = target.readComposerSnapshot()
+      if (after != null) {
+        val afterText = after.fullText
+
+        // Detect Enter inserting a newline instead of sending
+        if (beforeText.isNotEmpty() &&
+          (afterText == "$beforeText\n" || afterText == "$beforeText\r\n" ||
+            (sentenceText.isNotEmpty() && afterText.endsWith("$sentenceText\n")))
+        ) {
+          return SendVerification.NewlineInserted
+        }
+
+        // Composer cleared (and cursor reset to start/collapsed) -> require confirmation tick
+        val looksCleared =
+          afterText.isEmpty() ||
+            (sentenceText.isNotEmpty() && !afterText.contains(sentenceText))
+        val selectionResetCleanly = after.selectionStart <= 0 && after.selectionEnd <= 0
+        if (looksCleared && (afterText.isEmpty() || selectionResetCleanly)) {
+          consecutiveClearedChecks++
+          if (consecutiveClearedChecks >= 2) {
+            return SendVerification.ConfirmedCleared
+          }
+        } else {
+          consecutiveClearedChecks = 0
+        }
+      }
+
+      if (attempt < maxPolls - 1 && pollDelayMs > 0L) {
+        delay(pollDelayMs)
+      }
+    }
+
+    return if (consecutiveClearedChecks >= 1) {
+      SendVerification.ConfirmedCleared
+    } else {
+      SendVerification.StillPresent
+    }
+  }
+}
+
+class GenericSendingAdapter : AppSendingAdapter {
+
+  override suspend fun send(
+    target: ImeEditorTarget,
+    caps: EditorCapabilities,
+    settings: AdvancedSettings,
+    sentenceText: String,
+    verifyPollDelayMs: Long,
+  ): SendOutcome {
+    if (!settings.otherAppsAutoSendEnabled) {
+      return SendOutcome.ManualSendRequired(
+        "الإرسال التلقائي للتطبيقات الأخرى متوقف. أرسل يدويًا ثم اضغط استكمال."
+      )
+    }
+
+    if (caps.supportsDirectImeAction) {
+      val performed = target.performEditorAction(caps.actionId)
+      return if (performed && target.isConnectionActive()) {
+        SendOutcome.Sent("إجراء الإرسال للتطبيق")
+      } else {
+        SendOutcome.Failed("رفض التطبيق أمر الإرسال التلقائي.")
+      }
+    }
+
+    if (settings.enterFallbackWhenNoImeSend && (!caps.hasNoEnterAction || !caps.isMultiLine)) {
+      val enterOk = target.sendEnterKeyEvent()
+      return if (enterOk && target.isConnectionActive()) {
+        SendOutcome.Sent("إرسال بمفتاح الإدخال")
+      } else {
+        SendOutcome.Failed("تعذر الإرسال بمفتاح الإدخال.")
+      }
+    }
+
+    return SendOutcome.ManualSendRequired(
+      "هذا المحرر لا يدعم الإرسال التلقائي المباشر. الرسالة جاهزة للإرسال اليدوي."
+    )
+  }
+}
+
+/**
+ * Universal Auto Send Adapter (الإرسال بضغطة زر):
+ * - Independent from per-app toggles (`whatsappAutoSendEnabled`, `telegramSendEnabled`, `otherAppsAutoSendEnabled`).
+ * - Supports WhatsApp, Telegram, Messenger, and other compatible chat apps.
+ * - Triggers [onKeyboardSendDispatched] ONLY when the keyboard's own bottom button executes a
+ *   real send action (never shows a fake press effect when send belongs to the external app).
+ * - Never sends KEYCODE_ENTER if doing so would insert a newline in a multi-line composer.
+ * - Verifies actual composer clear/transition; stops safely without auto-retry on failure so the
+ *   user retains the current sentence and can send manually.
+ */
+class UniversalAutoSendAdapter {
+
+  suspend fun send(
+    target: ImeEditorTarget,
+    caps: EditorCapabilities,
+    sentenceText: String,
+    verifyPollDelayMs: Long = 20L,
+    onKeyboardSendDispatched: () -> Unit = {},
+  ): SendOutcome {
+    if (!target.isConnectionActive()) {
+      return SendOutcome.Failed("انقطع الاتصال بحقل الإدخال قبل الإرسال. تم الاحتفاظ بالجملة.")
+    }
+
+    // If the keyboard's bottom key is NOT acting as a send button (e.g., external app send icon or
+    // multi-line Enter that would only insert a newline), refuse safely with zero fake visual press.
+    if (!EditorSendHandler.canKeyboardExecuteSend(caps)) {
+      return SendOutcome.Failed(
+        "زر الإرسال تابع للتطبيق الخارجي أو أن مفتاح الإدخال يضيف سطرًا جديدًا. تم الاحتفاظ بالجملة في مربع الكتابة للإرسال اليدوي."
+      )
+    }
+
+    val beforeSnapshot = target.readComposerSnapshot()
+    val appLabel = appDisplayName(caps.family)
+
+    val dispatchOk: Boolean
+    val methodLabel: String
+    if (caps.supportsDirectImeAction) {
+      onKeyboardSendDispatched()
+      dispatchOk = target.performEditorAction(caps.actionId)
+      methodLabel = "إرسال شامل ($appLabel • IME)"
+    } else {
+      // Safe single-line Enter-to-send (guaranteed !isMultiLine && !hasNoEnterAction here)
+      onKeyboardSendDispatched()
+      dispatchOk = target.sendEnterKeyEvent()
+      methodLabel = "إرسال شامل ($appLabel • إدخال)"
+    }
+
+    if (!dispatchOk || !target.isConnectionActive()) {
+      return SendOutcome.Failed(
+        "تعذر تنفيذ ضغطة الإرسال التلقائي في $appLabel. تم الاحتفاظ بالجملة للإرسال اليدوي."
+      )
+    }
+
+    // Never treat performEditorAction(...) == true alone as conclusive proof of sending.
+    if (beforeSnapshot == null) {
+      // Try reading post-send snapshot once/twice in case the editor only became readable after action
+      val postCheck = awaitSnapshotIfReadable(target, verifyPollDelayMs)
+      if (postCheck == null) {
+        return SendOutcome.Failed(
+          "تعذر التحقق من تأكيد الإرسال في $appLabel (لا يمكن قراءة حالة مربع الكتابة). تم الاحتفاظ بالجملة للإرسال اليدوي دون تكرار."
+        )
+      }
+      if (postCheck.fullText.isEmpty() || (sentenceText.isNotEmpty() && !postCheck.fullText.contains(sentenceText))) {
+        return SendOutcome.Sent(methodLabel)
+      }
+      return SendOutcome.Failed(
+        "لا تزال الرسالة موجودة داخل مربع الكتابة في $appLabel بعد محاولة الإرسال. تم الإيقاف بأمان."
+      )
+    }
+
+    return when (
+      verifyComposerTransition(
+        target = target,
+        beforeSnapshot = beforeSnapshot,
+        sentenceText = sentenceText,
+        pollDelayMs = verifyPollDelayMs,
+      )
+    ) {
+      is VerificationResult.ConfirmedCleared -> SendOutcome.Sent(methodLabel)
+      is VerificationResult.NewlineInserted ->
+        SendOutcome.Failed(
+          "تم إدراج سطر جديد في $appLabel بدلًا من الإرسال. تم الاحتفاظ بالجملة ويمكنك الإرسال يدويًا."
+        )
+      is VerificationResult.StillPresent ->
+        SendOutcome.Failed(
+          "تعذر التحقق من إرسال الرسالة في $appLabel وبقيت داخل مربع الكتابة. تم الإيقاف بأمان دون تكرار لتتمكن من الإرسال يدويًا."
+        )
+    }
+  }
+
+  private suspend fun awaitSnapshotIfReadable(
+    target: ImeEditorTarget,
+    pollDelayMs: Long,
+  ): ComposerSnapshot? {
+    val maxChecks = if (pollDelayMs <= 0L) 2 else 3
+    for (i in 0 until maxChecks) {
+      val snap = target.readComposerSnapshot()
+      if (snap != null) return snap
+      if (i < maxChecks - 1 && pollDelayMs > 0L) delay(pollDelayMs)
+    }
+    return null
+  }
+
+  private sealed interface VerificationResult {
+    data object ConfirmedCleared : VerificationResult
+    data object NewlineInserted : VerificationResult
+    data object StillPresent : VerificationResult
+  }
+
+  private suspend fun verifyComposerTransition(
+    target: ImeEditorTarget,
+    beforeSnapshot: ComposerSnapshot,
+    sentenceText: String,
+    pollDelayMs: Long,
+  ): VerificationResult {
+    val maxPolls = if (pollDelayMs <= 0L) 4 else 14
+    val beforeText = beforeSnapshot.fullText
+    var consecutiveCleared = 0
+
+    for (attempt in 0 until maxPolls) {
+      val after = target.readComposerSnapshot()
+      if (after != null) {
+        val afterText = after.fullText
+
+        if (beforeText.isNotEmpty() &&
+          (afterText == "$beforeText\n" || afterText == "$beforeText\r\n" ||
+            (sentenceText.isNotEmpty() && afterText.endsWith("$sentenceText\n")))
+        ) {
+          return VerificationResult.NewlineInserted
+        }
+
+        val removed =
+          afterText.isEmpty() ||
+            (sentenceText.isNotEmpty() && !afterText.contains(sentenceText))
+        val cursorReset = after.selectionStart <= 0 && after.selectionEnd <= 0
+        if (removed && (afterText.isEmpty() || cursorReset)) {
+          consecutiveCleared++
+          if (consecutiveCleared >= 2) {
+            return VerificationResult.ConfirmedCleared
+          }
+        } else {
+          consecutiveCleared = 0
+        }
+      }
+
+      if (attempt < maxPolls - 1 && pollDelayMs > 0L) {
+        delay(pollDelayMs)
+      }
+    }
+
+    return if (consecutiveCleared >= 1) {
+      VerificationResult.ConfirmedCleared
+    } else {
+      VerificationResult.StillPresent
+    }
+  }
+
+  private fun appDisplayName(family: TargetAppFamily): String =
+    when (family) {
+      TargetAppFamily.WHATSAPP -> "WhatsApp"
+      TargetAppFamily.TELEGRAM -> "Telegram"
+      TargetAppFamily.MESSENGER -> "Messenger"
+      TargetAppFamily.GENERIC -> "التطبيق النشط"
+    }
+}
+
+END FILE: app/src/main/java/com/example/autotyper/AppSendingAdapters.kt
+
+====================================================================================================
+BEGIN FILE: app/src/main/res/xml/method.xml
+====================================================================================================
+<?xml version="1.0" encoding="utf-8"?>
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="com.example.MainActivity"
+    android:supportsInlineSuggestions="false">
+    <subtype
+        android:imeSubtypeLocale="ar"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/ime_subtype_ar" />
+    <subtype
+        android:imeSubtypeLocale="en_US"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/ime_subtype_en" />
+</input-method>
+
+END FILE: app/src/main/res/xml/method.xml
+
+====================================================================================================
+BEGIN FILE: app/src/main/AndroidManifest.xml
+====================================================================================================
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:name=".ArabicTyperApplication"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.ArabicTyper">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.ArabicTyper"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".keyboard.SwiftKeyAutoTyperImeService"
+            android:configChanges="locale|layoutDirection|orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true"
+            android:label="@string/ime_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+    </application>
+
+</manifest>
+
+END FILE: app/src/main/AndroidManifest.xml
+
+====================================================================================================
+BEGIN FILE: app/src/test/java/com/example/AutoTyperEngineAndSendHandlerTest.kt
+====================================================================================================
+package com.example
+
+import android.content.Context
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import androidx.test.core.app.ApplicationProvider
+import com.example.autotyper.AutoTyperEngine
+import com.example.autotyper.AutoTyperState
+import com.example.autotyper.ComposerSnapshot
+import com.example.autotyper.EditorCapabilities
+import com.example.autotyper.EditorSendHandler
+import com.example.autotyper.ImeEditorTarget
+import com.example.autotyper.SendOutcome
+import com.example.autotyper.TargetIdentity
+import com.example.data.AdvancedSettings
+import com.example.data.AppPreferencesDataStore
+import com.example.data.ScriptManager
+import com.example.data.SpeedManager
+import com.example.keyboard.KeyboardLayoutMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+private class FakeImeEditorTarget(
+  private val editorInfo: EditorInfo,
+  var acceptPerformEditorAction: Boolean = true,
+  var acceptEnterKey: Boolean = true,
+  var active: Boolean = true,
+) : ImeEditorTarget {
+  val committedChunks = mutableListOf<String>()
+  val performedActions = mutableListOf<Int>()
+  var enterKeyCount = 0
+
+  override val capabilities: EditorCapabilities
+    get() = EditorSendHandler.inspectEditor(editorInfo)
+
+  override fun isConnectionActive(): Boolean = active
+
+  override fun commitText(text: String, newCursorPosition: Int): Boolean {
+    committedChunks.add(text)
+    return true
+  }
+
+  override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = true
+
+  override fun performEditorAction(actionId: Int): Boolean {
+    performedActions.add(actionId)
+    return acceptPerformEditorAction
+  }
+
+  override fun sendEnterKeyEvent(): Boolean {
+    enterKeyCount++
+    return acceptEnterKey
+  }
+
+  override fun sendDpadLeft(): Boolean = true
+
+  override fun sendDpadRight(): Boolean = true
+}
+
+/**
+ * Simulates realistic WhatsApp & Telegram EditText behavior:
+ * - Optional delayed async clear after Send (clearAfterPollCount): if a client starts typing before
+ *   the async clear completes, EditText.setText("") wipes those newly typed characters!
+ * - Optional InputConnection sessionToken cycling on Send or after a specific commit step.
+ * - Optional Telegram failure modes: silent no-op clear despite performEditorAction == true, or "\n" insertion.
+ */
+private class StatefulMessagingEditorTarget(
+  private val editorInfo: EditorInfo,
+  var clearAfterPollCount: Int = 1,
+  var silentNoOpClear: Boolean = false,
+  var insertNewlineOnSend: Boolean = false,
+  var cycleSessionOnSend: Boolean = true,
+  var failCommitOnceOnStep: Int = -1,
+  var onEachCommit: ((Int) -> Unit)? = null,
+) : ImeEditorTarget {
+  val composerText = StringBuilder()
+  val sentMessages = mutableListOf<String>()
+  val performedActions = mutableListOf<Int>()
+  var enterKeyCount = 0
+  var sessionToken: Long = 1L
+  var active: Boolean = true
+
+  private var pendingClearCountdown = -1
+  private var commitCallCount = 0
+  private var didFailOnce = false
+
+  override val capabilities: EditorCapabilities
+    get() = EditorSendHandler.inspectEditor(editorInfo)
+
+  override val targetIdentity: TargetIdentity
+    get() =
+      TargetIdentity(
+        packageName = editorInfo.packageName.orEmpty(),
+        fieldId = editorInfo.fieldId,
+        inputType = editorInfo.inputType,
+        sessionToken = sessionToken,
+      )
+
+  override fun isConnectionActive(): Boolean = active
+
+  override fun readComposerSnapshot(): ComposerSnapshot {
+    if (pendingClearCountdown >= 0) {
+      if (pendingClearCountdown == 0) {
+        composerText.clear()
+        pendingClearCountdown = -1
+      } else {
+        pendingClearCountdown--
+      }
+    }
+    val txt = composerText.toString()
+    return ComposerSnapshot(
+      fullText = txt,
+      textBeforeCursor = txt,
+      textAfterCursor = "",
+      selectionStart = txt.length,
+      selectionEnd = txt.length,
+    )
+  }
+
+  override fun commitText(text: String, newCursorPosition: Int): Boolean {
+    commitCallCount++
+    if (!active) return false
+    if (failCommitOnceOnStep > 0 && commitCallCount == failCommitOnceOnStep && !didFailOnce) {
+      didFailOnce = true
+      sessionToken++
+      return false
+    }
+    // Simulate real EditText race bug: if pendingClear was NOT waited out before new text arrives,
+    // an un-cleared pendingClear wipes composerText shortly after!
+    composerText.append(text)
+    onEachCommit?.invoke(commitCallCount)
+    return true
+  }
+
+  override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = true
+
+  override fun performEditorAction(actionId: Int): Boolean {
+    performedActions.add(actionId)
+    if (silentNoOpClear) {
+      return true
+    }
+    if (insertNewlineOnSend) {
+      composerText.append("\n")
+      return true
+    }
+    if (composerText.isNotEmpty()) {
+      sentMessages.add(composerText.toString())
+    }
+    if (clearAfterPollCount <= 0) {
+      composerText.clear()
+      pendingClearCountdown = -1
+    } else {
+      pendingClearCountdown = clearAfterPollCount
+    }
+    if (cycleSessionOnSend) {
+      sessionToken++
+    }
+    return true
+  }
+
+  override fun sendEnterKeyEvent(): Boolean {
+    enterKeyCount++
+    if (insertNewlineOnSend) {
+      composerText.append("\n")
+      return true
+    }
+    if (silentNoOpClear) {
+      return true
+    }
+    if (composerText.isNotEmpty()) {
+      sentMessages.add(composerText.toString())
+    }
+    composerText.clear()
+    pendingClearCountdown = -1
+    return true
+  }
+
+  override fun sendDpadLeft(): Boolean = true
+
+  override fun sendDpadRight(): Boolean = true
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AutoTyperEngineAndSendHandlerTest {
+
+  private lateinit var context: Context
+  private lateinit var scope: CoroutineScope
+  private lateinit var dataStore: AppPreferencesDataStore
+  private lateinit var speedManager: SpeedManager
+  private lateinit var scriptManager: ScriptManager
+  private lateinit var engine: AutoTyperEngine
+
+  @Before
+  fun setup() {
+    context = ApplicationProvider.getApplicationContext()
+    scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    dataStore = AppPreferencesDataStore(context)
+    runBlocking {
+      dataStore.resetSpeedAndAdvancedSettings()
+      dataStore.saveScriptsState(emptyList(), null, 0)
+    }
+    speedManager = SpeedManager(dataStore, scope)
+    scriptManager = ScriptManager(dataStore, scope)
+    engine =
+      AutoTyperEngine(
+        speedManager = speedManager,
+        scriptManager = scriptManager,
+        dataStore = dataStore,
+        dispatcher = Dispatchers.Unconfined,
+        sendVerifyPollDelayMs = 0L,
+      )
+  }
+
+  @After
+  fun tearDown() {
+    engine.stop()
+    scope.cancel()
+  }
+
+  private suspend fun waitUntilNotRunning(maxIterations: Int = 500) {
+    var tries = 0
+    while (engine.snapshot.value.isRunningOrPauseRequested && tries < maxIterations) {
+      delay(5)
+      tries++
+    }
+  }
+
+  @Test
+  fun `five speed slots are independent and persist across datastore reads`() = runBlocking {
+    assertEquals(listOf(0, 8, 15, 32, 78), speedManager.speedConfig.value.slots)
+
+    speedManager.updateSlot(2, 42)
+    speedManager.updateSlot(4, 250)
+    speedManager.selectSlot(2)
+
+    val stored = dataStore.speedConfigFlow.first()
+    assertEquals(listOf(0, 8, 42, 32, 250), stored.slots)
+    assertEquals(2, stored.selectedSlotIndex)
+    assertEquals(42, stored.activeSpeedMs)
+  }
+
+  @Test
+  fun `repeated character collapse commits groups over 5 in one call and toggles cleanly`() =
+    runBlocking {
+      speedManager.selectSlot(0) // 0ms
+      scriptManager.saveScript("Laugh Test", "هههههههههه\nهههههه بجد؟")
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      // 1. Enabled (default ON): 10 'ه's committed as 1 burst; 6 'ه's + " بجد؟" committed cleanly
+      val targetOn = FakeImeEditorTarget(waEditor)
+      engine.onSearchStartPressed({ targetOn }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+
+      assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+      assertEquals(listOf("هههههههههه", "هههههه", " ", "ب", "ج", "د", "؟"), targetOn.committedChunks)
+      assertEquals("هههههههههههههههه بجد؟", targetOn.committedChunks.joinToString(""))
+
+      // 2. Disabled: every single character committed separately with zero loss
+      engine.stop()
+      dataStore.updateAdvancedSettings(AdvancedSettings(collapseRepeatedCharsEnabled = false))
+      delay(30)
+      val targetOff = FakeImeEditorTarget(waEditor)
+      engine.onSearchStartPressed({ targetOff }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+
+      assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+      assertEquals(21, targetOff.committedChunks.size)
+      assertEquals("هههههههههههههههه بجد؟", targetOff.committedChunks.joinToString(""))
+    }
+
+  @Test
+  fun `whatsapp 100 consecutive sentences with delayed clear and reconnect drop zero first chars`() =
+    runBlocking {
+      val sentences = (1..100).map { idx -> "رسالة رقم $idx مرحبا بكم" }
+      scriptManager.saveScript("100 WhatsApp Messages", sentences.joinToString("\n"))
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          fieldId = 1001
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      // Verify across fast and slow presets: 0ms and 8ms full 100-sentence runs
+      val testSpeeds = listOf(0, 8)
+      for (speedMs in testSpeeds) {
+        speedManager.updateSlot(0, speedMs)
+        speedManager.selectSlot(0)
+        scriptManager.resetProgress()
+        val target =
+          StatefulMessagingEditorTarget(
+            editorInfo = waEditor,
+            clearAfterPollCount = 2,
+            cycleSessionOnSend = true,
+          )
+
+        engine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+        var tries = 0
+        while ((engine.snapshot.value.isRunningOrPauseRequested || target.sentMessages.size < 100) &&
+          engine.snapshot.value.state != AutoTyperState.ERROR &&
+          tries < 5000
+        ) {
+          delay(5)
+          tries++
+        }
+
+        assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+        assertEquals(100, target.sentMessages.size)
+        for (i in 0 until 100) {
+          assertEquals("Sentence $i corrupted at speed $speedMs", sentences[i], target.sentMessages[i])
+        }
+      }
+    }
+
+  @Test
+  fun `whatsapp preserves exact characters across speeds 0 8 15 32 78 and live mid-run speed change`() =
+    runBlocking {
+      // Multi-sentence run that exercises all 5 speeds (0, 8, 15, 32, 78) and switches live mid-sentence!
+      assertEquals(listOf(0, 8, 15, 32, 78), speedManager.speedConfig.value.slots)
+      speedManager.selectSlot(4) // start on 78ms
+      scriptManager.saveScript("Dynamic Speed", "أهلا وسهلا بكم في التطبيق\nالسلام عليكم ورحمة الله")
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          fieldId = 2002
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      var switchTriggered = false
+      val target =
+        StatefulMessagingEditorTarget(
+          editorInfo = waEditor,
+          clearAfterPollCount = 1,
+          cycleSessionOnSend = true,
+          onEachCommit = { count ->
+            // After 3 characters at 78ms, jump live to slot 0 (0ms) so test runs fast & proves live switch!
+            if (count == 3 && !switchTriggered) {
+              switchTriggered = true
+              runBlocking { speedManager.selectSlot(0) }
+            }
+          },
+        )
+
+      val timedEngine =
+        AutoTyperEngine(
+          speedManager = speedManager,
+          scriptManager = scriptManager,
+          dataStore = dataStore,
+          dispatcher = Dispatchers.Default,
+          sendVerifyPollDelayMs = 2L,
+        )
+
+      timedEngine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      var tries = 0
+      while (target.sentMessages.size < 2 &&
+        timedEngine.snapshot.value.state != AutoTyperState.ERROR &&
+        tries < 1000
+      ) {
+        delay(5)
+        tries++
+      }
+      while (timedEngine.snapshot.value.isRunningOrPauseRequested && tries < 1200) {
+        delay(5)
+        tries++
+      }
+
+      assertEquals(AutoTyperState.COMPLETED, timedEngine.snapshot.value.state)
+      assertTrue(switchTriggered)
+      assertEquals(0, speedManager.activeSpeedMs)
+      assertEquals(
+        listOf("أهلا وسهلا بكم في التطبيق", "السلام عليكم ورحمة الله"),
+        target.sentMessages,
+      )
+      timedEngine.stop()
+    }
+
+  @Test
+  fun `commitText failure on temporary disconnect retries cleanly without skipping characters`() =
+    runBlocking {
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("Retry Char", "بسم الله")
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          fieldId = 3003
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      val target =
+        StatefulMessagingEditorTarget(
+          editorInfo = waEditor,
+          clearAfterPollCount = 0,
+          failCommitOnceOnStep = 2, // second char returns false once as IC cycles
+        )
+
+      engine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+
+      assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+      assertEquals(listOf("بسم الله"), target.sentMessages)
+    }
+
+  @Test
+  fun `telegram 100 consecutive verified sends succeed and silent non-clear failure stops safely without piling`() =
+    runBlocking {
+      val sentences = (1..100).map { idx -> "Telegram Msg $idx" }
+      scriptManager.saveScript("Telegram 100", sentences.joinToString("\n"))
+
+      val tgEditor =
+        EditorInfo().apply {
+          packageName = "org.telegram.messenger"
+          fieldId = 4004
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      speedManager.selectSlot(0)
+      val goodTgTarget =
+        StatefulMessagingEditorTarget(
+          editorInfo = tgEditor,
+          clearAfterPollCount = 0,
+        )
+      engine.onSearchStartPressed({ goodTgTarget }, { KeyboardLayoutMode.ENGLISH })
+      waitUntilNotRunning(maxIterations = 2500)
+
+      assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+      assertEquals(sentences, goodTgTarget.sentMessages)
+
+      // Now test silent failure where performEditorAction returns true WITHOUT clearing Telegram composer!
+      engine.stop()
+      scriptManager.saveScript("TG Blocked", "رسالة أولى\nرسالة ثانية\nرسالة ثالثة")
+      val stuckTgTarget =
+        StatefulMessagingEditorTarget(
+          editorInfo = tgEditor,
+          silentNoOpClear = true,
+        )
+      engine.onSearchStartPressed({ stuckTgTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+
+      assertEquals(AutoTyperState.ERROR, engine.snapshot.value.state)
+      // Must NOT stack sentence 2 onto sentence 1, and must retain index 0 for recovery!
+      assertEquals("رسالة أولى", stuckTgTarget.composerText.toString())
+      assertEquals(0, scriptManager.libraryState.value.currentSentenceIndex)
+      assertEquals(1, stuckTgTarget.performedActions.size)
+    }
+
+  @Test
+  fun `telegram inserting newline on enter fallback fails cleanly instead of claiming sent`() =
+    runBlocking {
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("TG Newline Check", "جملة ١\nجملة ٢")
+
+      val tgEditor =
+        EditorInfo().apply {
+          packageName = "org.telegram.messenger"
+          fieldId = 5005
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      val newlineTarget =
+        StatefulMessagingEditorTarget(
+          editorInfo = tgEditor,
+          insertNewlineOnSend = true,
+        )
+
+      engine.onSearchStartPressed({ newlineTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+
+      assertEquals(AutoTyperState.ERROR, engine.snapshot.value.state)
+      assertTrue(engine.snapshot.value.statusMessage.contains("سطر جديد"))
+      assertEquals(0, scriptManager.libraryState.value.currentSentenceIndex)
+      assertEquals(0, newlineTarget.sentMessages.size)
+    }
+
+  @Test
+  fun `whatsapp and telegram profiles remain completely independent when switching apps`() =
+    runBlocking {
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("Multi App", "جملة ١\nجملة ٢")
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+      val tgEditor =
+        EditorInfo().apply {
+          packageName = "org.telegram.messenger"
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      dataStore.updateAdvancedSettings(
+        AdvancedSettings(whatsappAutoSendEnabled = false, telegramSendEnabled = true)
+      )
+      delay(20)
+
+      val waTarget = FakeImeEditorTarget(waEditor)
+      val tgTarget = FakeImeEditorTarget(tgEditor)
+
+      engine.onSearchStartPressed({ waTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+      assertEquals(AutoTyperState.PAUSED, engine.snapshot.value.state)
+      assertEquals(0, waTarget.performedActions.size)
+      assertEquals("جملة ١", waTarget.committedChunks.joinToString(""))
+
+      engine.stop()
+      delay(20)
+      scriptManager.resetProgress()
+      engine.onSearchStartPressed({ tgTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+      assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+      assertEquals(listOf(EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_SEND), tgTarget.performedActions)
+      assertEquals("جملة ١جملة ٢", tgTarget.committedChunks.joinToString(""))
+    }
+
+  @Test
+  fun `telegram multiline composer with NO_ENTER_ACTION prevents message piling and pauses safely`() =
+    runBlocking {
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("TG Safe", "رسالة أولى\nرسالة ثانية")
+
+      val tgEditor =
+        EditorInfo().apply {
+          packageName = "org.telegram.messenger"
+          imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+          inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+      val target = FakeImeEditorTarget(tgEditor, acceptPerformEditorAction = false)
+
+      engine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+
+      assertEquals(AutoTyperState.PAUSED, engine.snapshot.value.state)
+      assertTrue(engine.snapshot.value.manualSendRequired)
+      assertEquals(0, target.enterKeyCount)
+      assertEquals("رسالة أولى", target.committedChunks.joinToString(""))
+      assertEquals(1, scriptManager.libraryState.value.currentSentenceIndex)
+    }
+
+  @Test
+  fun `send failure stops safely retains failed sentence does not lose script or auto-retry`() =
+    runBlocking {
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("Fail Recovery", "أولى\nثانية\nثالثة")
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+      val target = FakeImeEditorTarget(waEditor, acceptPerformEditorAction = false)
+
+      engine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+
+      assertEquals(AutoTyperState.ERROR, engine.snapshot.value.state)
+      assertEquals(1, target.performedActions.size)
+      assertEquals(0, scriptManager.libraryState.value.currentSentenceIndex)
+      assertEquals("أولى", target.committedChunks.joinToString(""))
+      assertEquals(3, scriptManager.libraryState.value.activeSentences.size)
+
+      target.acceptPerformEditorAction = true
+      target.committedChunks.clear()
+      target.performedActions.clear()
+
+      engine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      waitUntilNotRunning()
+      assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+      assertEquals(3, target.performedActions.size)
+      assertEquals("أولىثانيةثالثة", target.committedChunks.joinToString(""))
+    }
+
+  @Test
+  fun `direct toolbar controls start via search pause and resume via mic and stop via last icon`() =
+    runBlocking {
+      speedManager.updateSlot(1, 15)
+      speedManager.selectSlot(1)
+      scriptManager.saveScript("Toolbar Flow", "أبج\nدهو\nزحط")
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+      val target = FakeImeEditorTarget(waEditor)
+
+      engine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      engine.onMicPauseResumePressed({ target }, { KeyboardLayoutMode.ARABIC })
+      assertEquals(AutoTyperState.PAUSE_REQUESTED, engine.snapshot.value.state)
+
+      var tries = 0
+      while (engine.snapshot.value.state == AutoTyperState.PAUSE_REQUESTED && tries < 100) {
+        delay(5)
+        tries++
+      }
+      assertEquals(AutoTyperState.PAUSED, engine.snapshot.value.state)
+      assertEquals("أبج", target.committedChunks.joinToString(""))
+      assertEquals(1, scriptManager.libraryState.value.currentSentenceIndex)
+
+      speedManager.selectSlot(0)
+      engine.onMicPauseResumePressed({ target }, { KeyboardLayoutMode.ARABIC })
+      engine.stop()
+      delay(20)
+      assertEquals(AutoTyperState.STOPPED, engine.snapshot.value.state)
+      assertFalse(engine.snapshot.value.isRunningOrPauseRequested)
+    }
+
+  @Test
+  fun `smart script interruption completes active sentence and send before running quick reply and resumes exact next sentence`() =
+    runBlocking {
+      val mainSentences = (1..10).map { "جملة رئيسية $it" }
+      val mainScript = scriptManager.saveScript("Main 10", mainSentences.joinToString("\n"))
+      val quickReply =
+        scriptManager.saveScript(
+          "Quick Greeting",
+          "أهلاً بيك.",
+          folderId = com.example.data.ScriptFolder.QUICK_REPLIES_ID,
+        )
+      scriptManager.selectScript(mainScript.id)
+
+      speedManager.updateSlot(4, 6)
+      speedManager.selectSlot(4)
+
+      val timedEngine =
+        AutoTyperEngine(
+          speedManager = speedManager,
+          scriptManager = scriptManager,
+          dataStore = dataStore,
+          dispatcher = Dispatchers.Default,
+          sendVerifyPollDelayMs = 2L,
+        )
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          fieldId = 7001
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      var triggeredInterrupt = false
+      lateinit var target: StatefulMessagingEditorTarget
+      target =
+        StatefulMessagingEditorTarget(
+          editorInfo = waEditor,
+          clearAfterPollCount = 1,
+          cycleSessionOnSend = true,
+          onEachCommit = { _ ->
+            // Trigger Quick Reply right while Sentence 3 (index 2) is in the middle of typing!
+            if (target.sentMessages.size == 2 && !triggeredInterrupt && target.composerText.length >= 4) {
+              triggeredInterrupt = true
+              kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+                timedEngine.requestInterruptWithScript(
+                  scriptId = quickReply.id,
+                  targetProvider = { target },
+                  currentLayoutProvider = { KeyboardLayoutMode.ARABIC },
+                )
+              }
+            }
+          },
+        )
+
+      timedEngine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      var tries = 0
+      while ((timedEngine.snapshot.value.isRunningOrPauseRequested || target.sentMessages.size < 11) &&
+        timedEngine.snapshot.value.state != AutoTyperState.ERROR &&
+        tries < 1500
+      ) {
+        delay(5)
+        tries++
+      }
+
+      assertTrue(triggeredInterrupt)
+      assertEquals(AutoTyperState.COMPLETED, timedEngine.snapshot.value.state)
+      val expected =
+        listOf(
+          mainSentences[0],
+          mainSentences[1],
+          mainSentences[2],
+          "أهلاً بيك.",
+        ) + mainSentences.subList(3, 10)
+      assertEquals(expected, target.sentMessages)
+      timedEngine.stop()
+    }
+
+  @Test
+  fun `multi-level nested interruption Main to Quick to Urgent unwinds stack in LIFO order with zero mixed or lost sentences`() =
+    runBlocking {
+      val mainSentences = (1..6).map { "رئيسي $it" }
+      val mainScript = scriptManager.saveScript("Main 6", mainSentences.joinToString("\n"))
+      val quickReply =
+        scriptManager.saveScript(
+          "Quick 2",
+          "رد سريع ١\nرد سريع ٢",
+          folderId = com.example.data.ScriptFolder.QUICK_REPLIES_ID,
+        )
+      val urgentReply =
+        scriptManager.saveScript(
+          "Urgent 1",
+          "عاجل جداً",
+          folderId = com.example.data.ScriptFolder.URGENT_REPLIES_ID,
+        )
+      scriptManager.selectScript(mainScript.id)
+
+      speedManager.updateSlot(4, 6)
+      speedManager.selectSlot(4)
+
+      val timedEngine =
+        AutoTyperEngine(
+          speedManager = speedManager,
+          scriptManager = scriptManager,
+          dataStore = dataStore,
+          dispatcher = Dispatchers.Default,
+          sendVerifyPollDelayMs = 2L,
+        )
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          fieldId = 7002
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+
+      var triggeredQuick = false
+      var triggeredUrgent = false
+      lateinit var target: StatefulMessagingEditorTarget
+      target =
+        StatefulMessagingEditorTarget(
+          editorInfo = waEditor,
+          clearAfterPollCount = 1,
+          cycleSessionOnSend = true,
+          onEachCommit = { _ ->
+            if (!triggeredQuick && target.sentMessages.size == 1 && target.composerText.length >= 3) {
+              triggeredQuick = true
+              kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+                timedEngine.requestInterruptWithScript(
+                  scriptId = quickReply.id,
+                  targetProvider = { target },
+                  currentLayoutProvider = { KeyboardLayoutMode.ARABIC },
+                )
+              }
+            } else if (
+              triggeredQuick &&
+              !triggeredUrgent &&
+              target.sentMessages.size == 2 &&
+              target.composerText.startsWith("رد سريع ١") &&
+              target.composerText.length >= 4
+            ) {
+              triggeredUrgent = true
+              kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+                timedEngine.requestInterruptWithScript(
+                  scriptId = urgentReply.id,
+                  targetProvider = { target },
+                  currentLayoutProvider = { KeyboardLayoutMode.ARABIC },
+                )
+              }
+            }
+          },
+        )
+
+      timedEngine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      var tries = 0
+      while ((timedEngine.snapshot.value.isRunningOrPauseRequested || target.sentMessages.size < 9) &&
+        timedEngine.snapshot.value.state != AutoTyperState.ERROR &&
+        tries < 1500
+      ) {
+        delay(5)
+        tries++
+      }
+
+      assertTrue(triggeredQuick && triggeredUrgent)
+      assertEquals(AutoTyperState.COMPLETED, timedEngine.snapshot.value.state)
+      val expectedOrder =
+        listOf(
+          "رئيسي 1",
+          "رئيسي 2",
+          "رد سريع ١",
+          "عاجل جداً",
+          "رد سريع ٢",
+          "رئيسي 3",
+          "رئيسي 4",
+          "رئيسي 5",
+          "رئيسي 6",
+        )
+      assertEquals(expectedOrder, target.sentMessages)
+      assertTrue(timedEngine.snapshot.value.executionStack.isEmpty())
+      timedEngine.stop()
+    }
+
+  @Test
+  fun `interrupting while paused pushes return frame, executes quick reply, resumes paused main script, and persists stack`() =
+    runBlocking {
+      speedManager.selectSlot(0)
+      val mainScript = scriptManager.saveScript("Paused Main", "أول\nثاني\nثالث")
+      val quick = scriptManager.saveScript("Quick", "حاضر", folderId = com.example.data.ScriptFolder.QUICK_REPLIES_ID)
+
+      // Persist execution frame check via DataStore
+      val frame =
+        com.example.autotyper.ExecutionFrame(
+          scriptId = mainScript.id,
+          scriptTitle = mainScript.title,
+          nextSentenceIndex = 1,
+          totalSentences = 3,
+        )
+      dataStore.saveExecutionStack(listOf(frame))
+      val persisted = dataStore.executionContextFlow.first()
+      assertEquals(listOf(frame), persisted.executionStack)
+      dataStore.saveExecutionStack(emptyList())
+
+      // Pause after sentence 0, then trigger interrupt -> should type "حاضر" then resume "ثاني", "ثالث"!
+      scriptManager.selectScript(mainScript.id)
+      scriptManager.updateProgress(1)
+      dataStore.updateAdvancedSettings(AdvancedSettings(whatsappAutoSendEnabled = true))
+
+      val waEditor =
+        EditorInfo().apply {
+          packageName = "com.whatsapp"
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+      val target = StatefulMessagingEditorTarget(waEditor, clearAfterPollCount = 0)
+
+      // Force paused snapshot state via brief pause check
+      val testEngine = AutoTyperEngine(speedManager, scriptManager, dataStore, Dispatchers.Unconfined, 0L)
+      speedManager.updateSlot(4, 15)
+      speedManager.selectSlot(4)
+      scriptManager.updateProgress(0)
+      testEngine.start(true, { target }, { KeyboardLayoutMode.ARABIC })
+      testEngine.requestPause()
+      var waitPause = 0
+      while (testEngine.snapshot.value.state == AutoTyperState.PAUSE_REQUESTED && waitPause < 100) {
+        delay(5)
+        waitPause++
+      }
+      assertEquals(AutoTyperState.PAUSED, testEngine.snapshot.value.state)
+
+      speedManager.selectSlot(0)
+      testEngine.requestInterruptWithScript(
+        scriptId = quick.id,
+        targetProvider = { target },
+        currentLayoutProvider = { KeyboardLayoutMode.ARABIC },
+      )
+      var waitDone = 0
+      while (testEngine.snapshot.value.isRunningOrPauseRequested && waitDone < 200) {
+        delay(5)
+        waitDone++
+      }
+
+      assertEquals(AutoTyperState.COMPLETED, testEngine.snapshot.value.state)
+      assertEquals(listOf("أول", "حاضر", "ثاني", "ثالث"), target.sentMessages)
+      testEngine.stop()
+    }
+}
+
+END FILE: app/src/test/java/com/example/AutoTyperEngineAndSendHandlerTest.kt
+
+====================================================================================================
+BEGIN FILE: app/src/test/java/com/example/ScriptSplitterAndKeyMapperTest.kt
+====================================================================================================
+package com.example
+
+import com.example.autotyper.GraphemeClusterer
+import com.example.autotyper.TypingStep
+import com.example.data.ScriptSplitter
+import com.example.keyboard.KeyMapper
+import com.example.keyboard.KeyboardLayoutMode
+import com.example.keyboard.KeyboardLayouts
+import com.example.keyboard.WordSuggestionEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScriptSplitterAndKeyMapperTest {
+
+  @Test
+  fun `script splitter preserves order and punctuation without duplicating or skipping`() {
+    val raw =
+      """
+      السلام عليكم!
+      كيف حالك؟ أتمنى لك يوماً سعيداً.
+      مرحباً بكم في التطبيق
+      """.trimIndent()
+
+    val result = ScriptSplitter.split(raw, splitBySentencePunctuation = true)
+
+    assertEquals(
+      listOf(
+        "السلام عليكم!",
+        "كيف حالك؟",
+        "أتمنى لك يوماً سعيداً.",
+        "مرحباً بكم في التطبيق",
+      ),
+      result,
+    )
+  }
+
+  @Test
+  fun `script splitter line-only mode keeps multi-punctuation lines intact`() {
+    val raw = "مرحباً. كيف حالك؟\nالسطر الثاني!"
+    val result = ScriptSplitter.split(raw, splitBySentencePunctuation = false)
+    assertEquals(listOf("مرحباً. كيف حالك؟", "السطر الثاني!"), result)
+  }
+
+  @Test
+  fun `arabic keyboard layout matches exact reference physical key order`() {
+    val row1 = KeyboardLayouts.arabicRows[0].map { it.primaryLabel }
+    val row2 = KeyboardLayouts.arabicRows[1].map { it.primaryLabel }
+    val row3 = KeyboardLayouts.arabicRows[2].map { it.primaryLabel }
+
+    assertEquals(listOf("ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح", "ج", "د"), row1)
+    assertEquals(listOf("ش", "س", "ي", "ب", "ل", "ا", "ت", "ن", "م", "ك", "ذ"), row2)
+    assertEquals(listOf("ئ", "ء", "ؤ", "ر", "ى", "ة", "و", "ز", "ط", "ظ", "⌫"), row3)
+  }
+
+  @Test
+  fun `key mapper resolves arabic english digits spaces and punctuation accurately`() {
+    assertEquals("ar_ض", KeyMapper.resolveKeyForGrapheme("ض", KeyboardLayoutMode.ARABIC).keyId)
+    assertEquals("ar_ا", KeyMapper.resolveKeyForGrapheme("أ", KeyboardLayoutMode.ARABIC).keyId)
+    assertEquals("ar_ل", KeyMapper.resolveKeyForGrapheme("لا", KeyboardLayoutMode.ARABIC).keyId)
+    assertEquals("ar_ب", KeyMapper.resolveKeyForGrapheme("بَ", KeyboardLayoutMode.ARABIC).keyId)
+    assertEquals("key_space", KeyMapper.resolveKeyForGrapheme(" ", KeyboardLayoutMode.ARABIC).keyId)
+    assertEquals("key_comma", KeyMapper.resolveKeyForGrapheme("،", KeyboardLayoutMode.ARABIC).keyId)
+    assertEquals("key_period", KeyMapper.resolveKeyForGrapheme("؟", KeyboardLayoutMode.ARABIC).keyId)
+    assertEquals("ar_ض", KeyMapper.resolveKeyForGrapheme("1", KeyboardLayoutMode.ARABIC).keyId)
+
+    val eng = KeyMapper.resolveKeyForGrapheme("K", KeyboardLayoutMode.ARABIC)
+    assertEquals("en_k", eng.keyId)
+    assertEquals(KeyboardLayoutMode.ENGLISH, eng.requiredLayout)
+  }
+
+  @Test
+  fun `grapheme clusterer keeps arabic diacritics attached to base letters`() {
+    val graphemes = GraphemeClusterer.splitIntoGraphemes("مَرْحَباً")
+    assertTrue(graphemes.size < "مَرْحَباً".length)
+    assertEquals("مَرْحَباً", graphemes.joinToString(""))
+  }
+
+  @Test
+  fun `repeated character collapse groups runs longer than 5 while preserving count and order`() {
+    // 10 repeated 'ه' -> 1 burst of 10
+    val burst10 = GraphemeClusterer.buildTypingSteps("هههههههههه", collapseRepeatedChars = true)
+    assertEquals(1, burst10.size)
+    assertTrue(burst10[0] is TypingStep.RepeatedBurst)
+    assertEquals("هههههههههه", burst10[0].textToCommit)
+
+    // 6 repeated 'ه' + " بجد؟" -> 1 burst of 6, then 5 individual chars
+    val mixed = GraphemeClusterer.buildTypingSteps("هههههه بجد؟", collapseRepeatedChars = true)
+    assertEquals(6, mixed.size)
+    assertTrue(mixed[0] is TypingStep.RepeatedBurst)
+    assertEquals("هههههه", mixed[0].textToCommit)
+    assertEquals(listOf("هههههه", " ", "ب", "ج", "د", "؟"), mixed.map { it.textToCommit })
+
+    // Exactly 5 repeated 'ه' -> NOT collapsed (>5 required)
+    val five = GraphemeClusterer.buildTypingSteps("ههههه", collapseRepeatedChars = true)
+    assertEquals(5, five.size)
+    assertTrue(five.all { it is TypingStep.Single })
+
+    // When disabled -> every char stays Single
+    val disabled = GraphemeClusterer.buildTypingSteps("هههههههههه", collapseRepeatedChars = false)
+    assertEquals(10, disabled.size)
+    assertTrue(disabled.all { it is TypingStep.Single })
+  }
+
+  @Test
+  fun `word suggestion engine provides arabic and english prefix and contextual predictions`() {
+    // Arabic idle matches SwiftKey baseline
+    assertEquals(listOf("تقطيع", "ي"), WordSuggestionEngine.suggest("", KeyboardLayoutMode.ARABIC))
+
+    // Arabic prefix match
+    val arPrefix = WordSuggestionEngine.suggest("الس", KeyboardLayoutMode.ARABIC)
+    assertTrue(arPrefix.contains("السلام"))
+
+    // Arabic next-word contextual prediction
+    val arNext = WordSuggestionEngine.suggest("السلام ", KeyboardLayoutMode.ARABIC)
+    assertEquals("عليكم", arNext.first())
+
+    // English prefix match & capitalization preservation
+    val enPrefix = WordSuggestionEngine.suggest("Hel", KeyboardLayoutMode.ENGLISH)
+    assertTrue(enPrefix.contains("Hello"))
+
+    // English next-word contextual prediction
+    val enNext = WordSuggestionEngine.suggest("how ", KeyboardLayoutMode.ENGLISH)
+    assertEquals("are", enNext.first())
+
+    // Replacement deletes only active prefix
+    val replacePrefix = WordSuggestionEngine.computeReplacement("أهلا الس", "السلام")
+    assertEquals(3, replacePrefix.deleteBeforeCursor)
+    assertEquals("السلام ", replacePrefix.textToCommit)
+
+    val appendAfterSpace = WordSuggestionEngine.computeReplacement("السلام ", "عليكم")
+    assertEquals(0, appendAfterSpace.deleteBeforeCursor)
+    assertEquals("عليكم ", appendAfterSpace.textToCommit)
+  }
+}
+
+END FILE: app/src/test/java/com/example/ScriptSplitterAndKeyMapperTest.kt
+
+====================================================================================================
+BEGIN FILE: app/src/test/java/com/example/UniversalAutoSendTest.kt
+====================================================================================================
+package com.example
+
+import android.content.Context
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import com.example.autotyper.AutoTyperEngine
+import com.example.autotyper.AutoTyperSnapshot
+import com.example.autotyper.AutoTyperState
+import com.example.autotyper.ComposerSnapshot
+import com.example.autotyper.EditorCapabilities
+import com.example.autotyper.EditorSendHandler
+import com.example.autotyper.ImeEditorTarget
+import com.example.autotyper.TargetIdentity
+import com.example.data.AdvancedSettings
+import com.example.data.AppPreferencesDataStore
+import com.example.data.ScriptFolder
+import com.example.data.ScriptLibraryState
+import com.example.data.ScriptManager
+import com.example.data.SpeedConfig
+import com.example.data.SpeedManager
+import com.example.keyboard.KeyboardLayoutMode
+import com.example.keyboard.SwiftKeyKeyboardRoot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+private class UniversalSimTarget(
+  private val editorInfo: EditorInfo,
+  var clearAfterPollCount: Int = 1,
+  var exposeSnapshots: Boolean = true,
+  var silentNoClear: Boolean = false,
+  var appendNewlineOnSend: Boolean = false,
+  var useEnterFallbackOnSingleLine: Boolean = false,
+  val onActionDispatched: (() -> Unit)? = null,
+) : ImeEditorTarget {
+  val composerText = StringBuilder()
+  val sentMessages = mutableListOf<String>()
+  var editorActionCalls = 0
+  var enterKeyCalls = 0
+  var sessionToken = 1L
+  var pendingClearCountdown = -1
+
+  override val capabilities: EditorCapabilities
+    get() = EditorSendHandler.inspectEditor(editorInfo)
+
+  override val targetIdentity: TargetIdentity
+    get() =
+      TargetIdentity(
+        packageName = editorInfo.packageName.orEmpty(),
+        fieldId = editorInfo.fieldId,
+        inputType = editorInfo.inputType,
+        sessionToken = sessionToken,
+      )
+
+  override fun isConnectionActive(): Boolean = true
+
+  override fun readComposerSnapshot(): ComposerSnapshot? {
+    if (!exposeSnapshots) return null
+    if (pendingClearCountdown >= 0) {
+      if (pendingClearCountdown == 0) {
+        composerText.clear()
+        pendingClearCountdown = -1
+      } else {
+        pendingClearCountdown--
+      }
+    }
+    val txt = composerText.toString()
+    return ComposerSnapshot(
+      fullText = txt,
+      textBeforeCursor = txt,
+      textAfterCursor = "",
+      selectionStart = txt.length,
+      selectionEnd = txt.length,
+    )
+  }
+
+  override fun commitText(text: String, newCursorPosition: Int): Boolean {
+    composerText.append(text)
+    return true
+  }
+
+  override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = true
+
+  override fun performEditorAction(actionId: Int): Boolean {
+    editorActionCalls++
+    onActionDispatched?.invoke()
+    if (appendNewlineOnSend) {
+      composerText.append("\n")
+      return true
+    }
+    if (silentNoClear) {
+      return true
+    }
+    if (composerText.isNotEmpty()) {
+      sentMessages.add(composerText.toString())
+    }
+    if (clearAfterPollCount <= 0) {
+      composerText.clear()
+      pendingClearCountdown = -1
+    } else {
+      pendingClearCountdown = clearAfterPollCount
+    }
+    sessionToken++
+    return true
+  }
+
+  override fun sendEnterKeyEvent(): Boolean {
+    enterKeyCalls++
+    onActionDispatched?.invoke()
+    if (appendNewlineOnSend) {
+      composerText.append("\n")
+      return true
+    }
+    if (!useEnterFallbackOnSingleLine) {
+      return true
+    }
+    if (composerText.isNotEmpty()) {
+      sentMessages.add(composerText.toString())
+    }
+    composerText.clear()
+    pendingClearCountdown = -1
+    sessionToken++
+    return true
+  }
+
+  override fun sendDpadLeft(): Boolean = true
+
+  override fun sendDpadRight(): Boolean = true
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class UniversalAutoSendTest {
+
+  @get:Rule val composeTestRule = createAndroidComposeRule<MainActivity>()
+
+  private lateinit var context: Context
+  private lateinit var scope: CoroutineScope
+  private lateinit var dataStore: AppPreferencesDataStore
+  private lateinit var speedManager: SpeedManager
+  private lateinit var scriptManager: ScriptManager
+  private lateinit var engine: AutoTyperEngine
+
+  @Before
+  fun setup() {
+    context = ApplicationProvider.getApplicationContext()
+    scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    dataStore = AppPreferencesDataStore(context)
+    runBlocking {
+      dataStore.resetSpeedAndAdvancedSettings()
+      dataStore.saveScriptsState(emptyList(), null, 0)
+    }
+    speedManager = SpeedManager(dataStore, scope)
+    scriptManager = ScriptManager(dataStore, scope)
+    engine =
+      AutoTyperEngine(
+        speedManager = speedManager,
+        scriptManager = scriptManager,
+        dataStore = dataStore,
+        dispatcher = Dispatchers.Unconfined,
+        sendVerifyPollDelayMs = 0L,
+      )
+  }
+
+  @After
+  fun tearDown() {
+    engine.stop()
+    scope.cancel()
+  }
+
+  private suspend fun waitUntilDone(eng: AutoTyperEngine = engine, maxIter: Int = 500) {
+    var i = 0
+    while (eng.snapshot.value.isRunningOrPauseRequested && i < maxIter) {
+      delay(5)
+      i++
+    }
+  }
+
+  @Test
+  fun `universal auto send works across WhatsApp, Telegram, Messenger and Generic apps even when per-app legacy toggles are OFF`() =
+    runBlocking {
+      // Turn OFF all legacy app toggles to prove Universal Auto Send is completely independent!
+      dataStore.updateAdvancedSettings(
+        AdvancedSettings(
+          universalAutoSendEnabled = true,
+          whatsappAutoSendEnabled = false,
+          telegramSendEnabled = false,
+          otherAppsAutoSendEnabled = false,
+          collapseRepeatedCharsEnabled = true,
+        )
+      )
+      delay(20)
+
+      speedManager.selectSlot(0)
+      val messages = listOf("أهلًا بك", "كيف حالك اليوم؟", "ههههههه ممتاز")
+      scriptManager.saveScript("Multi Chat Test", messages.joinToString("\n"))
+
+      val packages =
+        listOf(
+          "com.whatsapp",
+          "org.telegram.messenger",
+          "com.facebook.orca",
+          "com.google.android.apps.messaging",
+        )
+
+      for (pkg in packages) {
+        scriptManager.resetProgress()
+        var pressObservedDuringAction = false
+        val target =
+          UniversalSimTarget(
+            editorInfo =
+              EditorInfo().apply {
+                packageName = pkg
+                fieldId = pkg.hashCode()
+                imeOptions = EditorInfo.IME_ACTION_SEND
+              },
+            clearAfterPollCount = 2,
+            onActionDispatched = {
+              val snap = engine.snapshot.value
+              if (snap.highlightedKeyId == "key_enter" && snap.isSendKeyAnimatingPress) {
+                pressObservedDuringAction = true
+              }
+            },
+          )
+
+        engine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+        waitUntilDone()
+
+        assertEquals("Failed on $pkg", AutoTyperState.COMPLETED, engine.snapshot.value.state)
+        assertEquals("Sentences merged or first char lost on $pkg", messages, target.sentMessages)
+        assertEquals("No duplicate sends allowed on $pkg", 3, target.editorActionCalls)
+        assertTrue("Expected synchronized send-key press visual on $pkg", pressObservedDuringAction)
+        assertFalse("Press highlight must reset after send", engine.snapshot.value.isSendKeyAnimatingPress)
+      }
+    }
+
+  @Test
+  fun `universal auto send supports safe single-line Enter sending and refuses multiline Enter that would add newline`() =
+    runBlocking {
+      dataStore.updateAdvancedSettings(
+        AdvancedSettings(universalAutoSendEnabled = true)
+      )
+      delay(20)
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("Enter Mode Test", "رسالة أولى\nرسالة ثانية")
+
+      // 1. Single-line field with no IME_ACTION_SEND -> safe Enter send works
+      val singleLineTarget =
+        UniversalSimTarget(
+          editorInfo =
+            EditorInfo().apply {
+              packageName = "com.facebook.mlite"
+              imeOptions = EditorInfo.IME_ACTION_NONE
+              inputType = InputType.TYPE_CLASS_TEXT
+            },
+          useEnterFallbackOnSingleLine = true,
+        )
+      engine.onSearchStartPressed({ singleLineTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilDone()
+      assertEquals(AutoTyperState.COMPLETED, engine.snapshot.value.state)
+      assertEquals(listOf("رسالة أولى", "رسالة ثانية"), singleLineTarget.sentMessages)
+      assertEquals(2, singleLineTarget.enterKeyCalls)
+
+      // 2. Multi-line field where external app owns Send button (no IME send action) ->
+      //    MUST NOT send Enter, MUST NOT show fake key_enter press, MUST retain sentence 1!
+      engine.stop()
+      scriptManager.resetProgress()
+      var sawAnyEnter = false
+      var sawFakePress = false
+      val multilineExternalSendTarget =
+        UniversalSimTarget(
+          editorInfo =
+            EditorInfo().apply {
+              packageName = "com.facebook.orca"
+              imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+              inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            },
+          onActionDispatched = {
+            sawAnyEnter = true
+            if (engine.snapshot.value.isSendKeyAnimatingPress ||
+              engine.snapshot.value.highlightedKeyId == "key_enter"
+            ) {
+              sawFakePress = true
+            }
+          },
+        )
+      engine.onSearchStartPressed({ multilineExternalSendTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilDone()
+
+      assertEquals(AutoTyperState.ERROR, engine.snapshot.value.state)
+      assertFalse("Must NOT send Enter on multiline composer without IME send", sawAnyEnter)
+      assertFalse("Must NOT show fake send press for external app button", sawFakePress)
+      assertEquals(0, multilineExternalSendTarget.enterKeyCalls)
+      assertEquals(0, multilineExternalSendTarget.editorActionCalls)
+      assertEquals("رسالة أولى", multilineExternalSendTarget.composerText.toString())
+      assertEquals(0, scriptManager.libraryState.value.currentSentenceIndex)
+    }
+
+  @Test
+  fun `send failure, unverified performEditorAction, missing snapshots, or newline stop safely without duplicates and retain message for manual send`() =
+    runBlocking {
+      dataStore.updateAdvancedSettings(AdvancedSettings(universalAutoSendEnabled = true))
+      delay(20)
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("Verify Failure", "رسالة مهمة\nرسالة لاحقة")
+
+      // A. performEditorAction returns true, but composer NEVER clears -> MUST NOT claim sent or retry!
+      val stuckTarget =
+        UniversalSimTarget(
+          editorInfo =
+            EditorInfo().apply {
+              packageName = "org.telegram.messenger"
+              imeOptions = EditorInfo.IME_ACTION_SEND
+            },
+          silentNoClear = true,
+        )
+      engine.onSearchStartPressed({ stuckTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilDone()
+      assertEquals(AutoTyperState.ERROR, engine.snapshot.value.state)
+      assertEquals(1, stuckTarget.editorActionCalls) // zero automatic retries!
+      assertEquals("رسالة مهمة", stuckTarget.composerText.toString())
+      assertEquals(0, scriptManager.libraryState.value.currentSentenceIndex)
+
+      // B. Snapshots completely unreadable -> performEditorAction == true alone is NOT enough!
+      engine.stop()
+      scriptManager.resetProgress()
+      val blindTarget =
+        UniversalSimTarget(
+          editorInfo =
+            EditorInfo().apply {
+              packageName = "com.whatsapp"
+              imeOptions = EditorInfo.IME_ACTION_SEND
+            },
+          exposeSnapshots = false,
+        )
+      engine.onSearchStartPressed({ blindTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilDone()
+      assertEquals(AutoTyperState.ERROR, engine.snapshot.value.state)
+      assertEquals(1, blindTarget.editorActionCalls)
+      assertEquals(0, scriptManager.libraryState.value.currentSentenceIndex)
+
+      // C. Action inserted '\n' instead of sending -> stops safely at index 0
+      engine.stop()
+      scriptManager.resetProgress()
+      val newlineTarget =
+        UniversalSimTarget(
+          editorInfo =
+            EditorInfo().apply {
+              packageName = "org.telegram.messenger"
+              imeOptions = EditorInfo.IME_ACTION_SEND
+            },
+          appendNewlineOnSend = true,
+        )
+      engine.onSearchStartPressed({ newlineTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilDone()
+      assertEquals(AutoTyperState.ERROR, engine.snapshot.value.state)
+      assertTrue(engine.snapshot.value.statusMessage.contains("سطر جديد"))
+      assertEquals(0, scriptManager.libraryState.value.currentSentenceIndex)
+    }
+
+  @Test
+  fun `universal auto send works seamlessly with Smart Interruption Quick Replies and DataStore persistence`() =
+    runBlocking {
+      dataStore.updateAdvancedSettings(AdvancedSettings(universalAutoSendEnabled = true))
+      val reloaded = dataStore.advancedSettingsFlow.first()
+      assertTrue(reloaded.universalAutoSendEnabled)
+
+      speedManager.updateSlot(4, 10)
+      speedManager.selectSlot(4)
+      val mainScript = scriptManager.saveScript("Main", "الأولى\nالثانية\nالثالثة")
+      val quickReply =
+        scriptManager.saveScript(
+          "Quick",
+          "ثانية واحدة",
+          folderId = ScriptFolder.QUICK_REPLIES_ID,
+        )
+      scriptManager.selectScript(mainScript.id)
+
+      val timedEngine =
+        AutoTyperEngine(
+          speedManager = speedManager,
+          scriptManager = scriptManager,
+          dataStore = dataStore,
+          dispatcher = Dispatchers.Default,
+          sendVerifyPollDelayMs = 2L,
+        )
+
+      val msgEditor =
+        EditorInfo().apply {
+          packageName = "com.facebook.orca"
+          imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+      val target = UniversalSimTarget(msgEditor, clearAfterPollCount = 1)
+      timedEngine.onSearchStartPressed({ target }, { KeyboardLayoutMode.ARABIC })
+      var waitRun = 0
+      while (!timedEngine.snapshot.value.isRunningOrPauseRequested && waitRun < 100) {
+        delay(5)
+        waitRun++
+      }
+
+      CoroutineScope(Dispatchers.Default).launch {
+        timedEngine.requestInterruptWithScript(
+          scriptId = quickReply.id,
+          targetProvider = { target },
+          currentLayoutProvider = { KeyboardLayoutMode.ARABIC },
+        )
+      }
+
+      waitUntilDone(timedEngine, maxIter = 1000)
+      assertEquals(AutoTyperState.COMPLETED, timedEngine.snapshot.value.state)
+      assertTrue(target.sentMessages.contains("ثانية واحدة"))
+      assertTrue(target.sentMessages.containsAll(listOf("الأولى", "الثانية", "الثالثة")))
+      assertEquals(4, target.sentMessages.size)
+      timedEngine.stop()
+    }
+
+  @Test
+  fun `legacy adapters remain completely intact when universalAutoSendEnabled is false`() =
+    runBlocking {
+      dataStore.updateAdvancedSettings(
+        AdvancedSettings(
+          universalAutoSendEnabled = false,
+          whatsappAutoSendEnabled = false,
+          telegramSendEnabled = true,
+        )
+      )
+      delay(20)
+      speedManager.selectSlot(0)
+      scriptManager.saveScript("Legacy", "تجربة أولى\nتجربة ثانية")
+
+      // When WhatsApp legacy auto-send is OFF and universal is OFF, pauses for manual send cleanly
+      val waTarget =
+        UniversalSimTarget(
+          editorInfo =
+            EditorInfo().apply {
+              packageName = "com.whatsapp"
+              imeOptions = EditorInfo.IME_ACTION_SEND
+            }
+        )
+      engine.onSearchStartPressed({ waTarget }, { KeyboardLayoutMode.ARABIC })
+      waitUntilDone()
+
+      assertEquals(AutoTyperState.PAUSED, engine.snapshot.value.state)
+      assertTrue(engine.snapshot.value.manualSendRequired)
+      assertEquals(0, waTarget.editorActionCalls)
+      assertEquals("تجربة أولى", waTarget.composerText.toString())
+    }
+
+  @Test
+  fun `settings screen renders independent الإرسال بضغطة زر control alongside existing toggles and persists toggle state`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_tab_setup").performClick()
+    composeTestRule.waitForIdle()
+
+    // All existing Send Profile switches remain completely intact
+    composeTestRule.onNodeWithTag("setting_whatsapp_auto_send").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("setting_telegram_send_mode").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("setting_other_apps_auto_send").performScrollTo().assertIsDisplayed()
+
+    // New independent Universal Auto Send button + status is displayed right alongside
+    composeTestRule.onNodeWithTag("universal_auto_send_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("الإرسال بضغطة زر").assertIsDisplayed()
+    composeTestRule.onNodeWithText("تفعيل الإرسال بضغطة زر: معطل").assertIsDisplayed()
+
+    // Toggle ON and verify live Arabic status text updates cleanly
+    composeTestRule.onNodeWithTag("setting_universal_auto_send").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("تفعيل الإرسال بضغطة زر: مفعل").assertIsDisplayed()
+
+    // Toggle back OFF
+    composeTestRule.onNodeWithTag("setting_universal_auto_send").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("تفعيل الإرسال بضغطة زر: معطل").assertIsDisplayed()
+  }
+
+  @Test
+  fun `keyboard UI renders real send key press visual when isSendKeyAnimatingPress is active`() {
+    composeTestRule.activityRule.scenario.onActivity { activity ->
+      activity.setContentView(
+        androidx.compose.ui.platform.ComposeView(activity).apply {
+          setContent {
+            SwiftKeyKeyboardRoot(
+              snapshot =
+                AutoTyperSnapshot(
+                  state = AutoTyperState.RUNNING,
+                  highlightedKeyId = "key_enter",
+                  isSendKeyAnimatingPress = true,
+                ),
+              speedConfig = SpeedConfig(),
+              libraryState = ScriptLibraryState(),
+              onCommitText = {},
+              onBackspace = {},
+              onEnterOrSend = {},
+              onCursorLeft = {},
+              onCursorRight = {},
+              onHideKeyboard = {},
+              onSearchStartPressed = {},
+              onMicPauseResumePressed = {},
+              onStopFinalPressed = {},
+              onCycleAppSendMode = { "" },
+              onDirectPasteScript = { null },
+              onCycleSpeedSlot = {},
+              onSelectSpeedSlot = {},
+              onStartAutoType = {},
+              onPauseAutoType = {},
+              onResumeAutoType = {},
+              onStopAutoType = {},
+              onSelectScript = {},
+              onSearchScripts = { emptyList() },
+              onTriggerEditorSearch = {},
+              onOpenAppSettings = {},
+            )
+          }
+        }
+      )
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("key_key_enter").assertIsDisplayed()
+  }
+}
+
+END FILE: app/src/test/java/com/example/UniversalAutoSendTest.kt

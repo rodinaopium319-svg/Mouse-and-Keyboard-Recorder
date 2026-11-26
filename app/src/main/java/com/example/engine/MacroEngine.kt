@@ -22,19 +22,18 @@ import com.example.data.model.WindowsKeyboardLayout
 import com.example.service.FloatingOverlayService
 import com.example.service.KeyboardMacroAccessibilityService
 import com.example.service.MacroFastInputMethodService
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.random.Random
@@ -51,7 +50,8 @@ class MacroEngine(
     val shortcutManager: ShortcutManager,
     private val nanoClock: () -> Long = { System.nanoTime() },
     private val delayProvider: suspend (Long) -> Unit = { ms -> delay(ms) },
-    private val externalCommandExecutor: ((KeyboardCommand, MacroPlaybackSettings) -> Boolean)? = null
+    private val externalCommandExecutor: ((KeyboardCommand, MacroPlaybackSettings) -> Boolean)? = null,
+    private val playbackDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -120,11 +120,20 @@ class MacroEngine(
     private val consumedHotkeyDownTimes = mutableSetOf<Long>()
     private var playbackJob: Job? = null
 
+    val fastTypingEngine = RSMKFastTypingEngine(
+        speedManager = RsmkSpeedManager(),
+        nanoClock = nanoClock,
+        delayProvider = delayProvider,
+        playbackDispatcher = playbackDispatcher
+    )
+    private val accBridge: AccessibilityEventBridge = LiveAccessibilityEventBridge()
+
     init {
         refreshSystemPermissions()
         scope.launch {
             val loadedSettings = repository.loadGlobalSettings()
             _playbackSettings.value = loadedSettings
+            fastTypingEngine.updateLiveSettings(loadedSettings)
             repository.allRecordings.collect { list ->
                 _recordings.value = list
                 val currentSel = _selectedRecordingId.value
@@ -198,6 +207,13 @@ class MacroEngine(
         }
     }
 
+    fun refreshImeActiveFast(active: Boolean) {
+        _fastImeSelected.value = active
+        if (active) {
+            _fastImeEnabled.value = true
+        }
+    }
+
     fun setAccessibilityConnected(connected: Boolean) {
         _accessibilityConnected.value = connected
     }
@@ -210,9 +226,11 @@ class MacroEngine(
         val found = _recordings.value.firstOrNull { it.id == id } ?: return
         _selectedRecordingId.value = found.id
         _activeRecording.value = found
-        _playbackSettings.value = found.settings.copy(
+        val updatedSettings = found.settings.copy(
             recordDirectoryLabel = _playbackSettings.value.recordDirectoryLabel
         )
+        _playbackSettings.value = updatedSettings
+        fastTypingEngine.updateLiveSettings(updatedSettings)
         _statusText.value = "Selected: ${found.name} (${found.commands.size} keys)"
     }
 
@@ -394,6 +412,7 @@ class MacroEngine(
     fun updateSettings(transform: (MacroPlaybackSettings) -> MacroPlaybackSettings) {
         val updated = transform(_playbackSettings.value)
         _playbackSettings.value = updated
+        fastTypingEngine.updateLiveSettings(updated)
         _activeRecording.value = _activeRecording.value.copy(settings = updated)
         scope.launch {
             repository.saveGlobalSettings(updated)
@@ -745,7 +764,7 @@ class MacroEngine(
         _currentStepIndex.value = -1
         _currentIteration.value = 0
 
-        playbackJob = scope.launch {
+        playbackJob = scope.launch(playbackDispatcher) {
             val initialSettings = _playbackSettings.value
             if (initialSettings.preStartDelayMs > 0L) {
                 _statusText.value = "Starting in ${initialSettings.preStartDelayMs}ms..."
@@ -773,36 +792,78 @@ class MacroEngine(
                 iteration++
                 _currentIteration.value = iteration
 
-                val passMetrics = executePlaybackPass(
-                    commands = commands,
-                    iteration = iteration,
-                    readPlaybackStatus = { _playbackStatus.value },
-                    readSettings = { _playbackSettings.value },
-                    nanoClock = nanoClock,
-                    delayProvider = delayProvider,
-                    waitForPostSendClear = {
-                        val acc = KeyboardMacroAccessibilityService.instance
-                        if (acc != null && !_isMainActivityForeground.value) {
-                            var waitClearLoops = 0
-                            while (acc.isWaitingForPostSendClear() && waitClearLoops < 15) {
-                                if (_playbackStatus.value != PlaybackStatus.PLAYING) break
-                                delayProvider(15L)
-                                waitClearLoops++
+                val customExecutor = externalCommandExecutor
+                val passMetrics = if (customExecutor != null && !_isMainActivityForeground.value) {
+                    RSMKFastTypingEngine.executePass(
+                        commands = commands,
+                        speedManager = fastTypingEngine.speedManager,
+                        readPlaybackStatus = { _playbackStatus.value },
+                        readSettings = { _playbackSettings.value },
+                        nanoClock = nanoClock,
+                        delayProvider = delayProvider,
+                        waitForPostSendClear = {
+                            val acc = KeyboardMacroAccessibilityService.instance
+                            if (acc != null && !_isMainActivityForeground.value) {
+                                var waitClearLoops = 0
+                                while (acc.isWaitingForPostSendClear() && waitClearLoops < 12) {
+                                    if (_playbackStatus.value != PlaybackStatus.PLAYING) break
+                                    delayProvider(5L)
+                                    waitClearLoops++
+                                }
                             }
+                        },
+                        onStepDispatchWithPath = { cmd, stepSettings ->
+                            if (cmd.type == KeyActionType.DELAY) {
+                                "Delay"
+                            } else if (customExecutor(cmd, stepSettings)) {
+                                "Custom Hook"
+                            } else {
+                                dispatchSingleCommand(cmd, stepSettings)
+                            }
+                        },
+                        onProgressUpdate = { stepIdx, cmdLabel, stepSettings, metrics ->
+                            _currentStepIndex.value = stepIdx
+                            val pathTag = if (metrics.executionPathLabel != "Idle") " [${metrics.executionPathLabel}]" else ""
+                            _statusText.value = "Playing #$iteration • Key ${stepIdx + 1}/${commands.size}: $cmdLabel (${stepSettings.speedDisplayLabel()}$pathTag)"
+                            _benchmarkMetrics.value = metrics
                         }
-                    },
-                    onBatchDispatch = { chunk, batchText, stepSettings ->
-                        dispatchBatch(chunk, batchText, stepSettings)
-                    },
-                    onProgressUpdate = { stepIdx, cmdLabel, stepSettings, metrics ->
-                        _currentStepIndex.value = stepIdx
-                        val pathTag = if (metrics.executionPathLabel != "Idle") " [${metrics.executionPathLabel}]" else ""
-                        _statusText.value = "Playing #$iteration • Step ${stepIdx + 1}/${commands.size}: $cmdLabel (${stepSettings.speedDisplayLabel()}$pathTag)"
-                        _benchmarkMetrics.value = metrics
-                    }
-                )
+                    )
+                } else {
+                    RSMKFastTypingEngine.executePass(
+                        commands = commands,
+                        speedManager = fastTypingEngine.speedManager,
+                        readPlaybackStatus = { _playbackStatus.value },
+                        readSettings = { _playbackSettings.value },
+                        nanoClock = nanoClock,
+                        delayProvider = delayProvider,
+                        imeTargetProvider = {
+                            if (!_isMainActivityForeground.value) {
+                                MacroFastInputMethodService.instance?.getActiveTextTarget()
+                            } else {
+                                null
+                            }
+                        },
+                        accBridge = if (!_isMainActivityForeground.value) accBridge else null,
+                        onInAppFallback = { applyToInAppPreview(it) },
+                        requireActiveInputConnection = false,
+                        onProgressUpdate = { stepIdx, cmdLabel, stepSettings, metrics ->
+                            _currentStepIndex.value = stepIdx
+                            val pathTag = if (metrics.executionPathLabel != "Idle") " [${metrics.executionPathLabel}]" else ""
+                            _statusText.value = "Playing #$iteration • Key ${stepIdx + 1}/${commands.size}: $cmdLabel (${stepSettings.speedDisplayLabel()}$pathTag)"
+                            _benchmarkMetrics.value = metrics
+                        }
+                    )
+                }
                 if (passMetrics == null) {
                     _benchmarkMetrics.value = _benchmarkMetrics.value.copy(isRunning = false)
+                    return@launch
+                }
+                if (passMetrics.stoppedReason != null) {
+                    _playbackStatus.value = PlaybackStatus.IDLE
+                    _currentStepIndex.value = -1
+                    _benchmarkMetrics.value = passMetrics.copy(isRunning = false)
+                    _statusText.value = passMetrics.stoppedReason
+                    _uiEvents.tryEmit(EngineUiEvent.ToastMessage(passMetrics.stoppedReason))
                     return@launch
                 }
                 _benchmarkMetrics.value = passMetrics
@@ -839,16 +900,13 @@ class MacroEngine(
             _benchmarkMetrics.value = _benchmarkMetrics.value.copy(isRunning = false)
             val finalSettings = _playbackSettings.value
             val metricsSnapshot = _benchmarkMetrics.value
-            val achievedSummary = if (metricsSnapshot.actualAchievedMultiplierX > 0f && !metricsSnapshot.isCustomDelayMode) {
-                String.format(
-                    java.util.Locale.US,
-                    " • Measured %.1fX (%dms)",
-                    metricsSnapshot.actualAchievedMultiplierX,
-                    metricsSnapshot.actualElapsedMs
-                )
-            } else {
-                ""
-            }
+            val achievedSummary = String.format(
+                java.util.Locale.US,
+                " • Measured %.2fX • Avg %.2fms/key (%dms)",
+                metricsSnapshot.actualAchievedMultiplierX,
+                metricsSnapshot.avgMsPerKey,
+                metricsSnapshot.actualElapsedMs
+            )
             _statusText.value = "Playback finished ($iteration pass${if (iteration > 1) "es" else ""}$achievedSummary)"
             if (finalSettings.stopPlaybackWhenFinished) {
                 _uiEvents.tryEmit(EngineUiEvent.ToastMessage("Playback completed (${iteration}x)"))
@@ -872,34 +930,10 @@ class MacroEngine(
         )
     }
 
-    private fun dispatchBatch(
-        chunk: List<KeyboardCommand>,
-        batchText: String?,
+    private fun dispatchSingleCommand(
+        cmd: KeyboardCommand,
         settings: MacroPlaybackSettings
     ): String {
-        if (chunk.isEmpty()) return "Idle"
-
-        if (chunk.size > 1 && batchText != null) {
-            val customExecutor = externalCommandExecutor
-            if (customExecutor != null && !_isMainActivityForeground.value) {
-                for (c in chunk) customExecutor(c, settings)
-                return "Custom Hook"
-            }
-            if (!_isMainActivityForeground.value) {
-                val ime = MacroFastInputMethodService.instance?.takeIf { it.isInputConnectionReady() }
-                if (ime != null && ime.commitTextBatch(batchText)) {
-                    return "Hybrid IME"
-                }
-                val acc = KeyboardMacroAccessibilityService.instance
-                if (acc != null && acc.insertBatchText(batchText)) {
-                    return "Acc Batch"
-                }
-            }
-            _inAppPlaybackPreviewText.value += batchText
-            return "In-App Preview"
-        }
-
-        val cmd = chunk.first()
         if (cmd.type == KeyActionType.DELAY) return "Delay"
 
         val customExecutor = externalCommandExecutor
@@ -910,11 +944,11 @@ class MacroEngine(
         if (!_isMainActivityForeground.value) {
             val ime = MacroFastInputMethodService.instance?.takeIf { it.isInputConnectionReady() }
             val acc = KeyboardMacroAccessibilityService.instance
-            if (ime != null && ime.executeCommand(cmd, settings, acc)) {
-                return "Hybrid IME"
+            if (ime != null && ime.executeSingleCommand(cmd, settings, acc)) {
+                return "Hybrid IME (1-by-1)"
             }
             if (acc != null && acc.executeCommand(cmd, settings)) {
-                return "Acc Key-by-Key"
+                return "Acc (1-by-1)"
             }
         }
 
@@ -1064,50 +1098,19 @@ class MacroEngine(
             delayProvider: suspend (Long) -> Unit,
             onPausedNanos: (Long) -> Unit = {}
         ): Boolean {
-            if (readPlaybackStatus() == PlaybackStatus.IDLE) return false
-            if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                val pauseStart = nanoClock()
-                while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                    delayProvider(40L)
-                }
-                onPausedNanos((nanoClock() - pauseStart).coerceAtLeast(0L))
-            }
-            if (totalMs <= 0L) {
-                return readPlaybackStatus() != PlaybackStatus.IDLE
-            }
-            var remaining = totalMs
-            while (remaining > 0L) {
-                if (readPlaybackStatus() == PlaybackStatus.IDLE) return false
-                if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                    val pauseStart = nanoClock()
-                    while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                        delayProvider(40L)
-                    }
-                    onPausedNanos((nanoClock() - pauseStart).coerceAtLeast(0L))
-                    continue
-                }
-                val chunk = minOf(remaining, 25L)
-                delayProvider(chunk)
-                remaining -= chunk
-            }
-            if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                val pauseStart = nanoClock()
-                while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                    delayProvider(40L)
-                }
-                onPausedNanos((nanoClock() - pauseStart).coerceAtLeast(0L))
-            }
-            return readPlaybackStatus() == PlaybackStatus.PLAYING
+            return RSMKFastTypingEngine.waitRespectingPauseAndCancel(
+                totalMs = totalMs,
+                readPlaybackStatus = readPlaybackStatus,
+                nanoClock = nanoClock,
+                delayProvider = delayProvider,
+                onPausedNanos = onPausedNanos
+            )
         }
 
-        internal fun isBatchablePlainTextCommand(cmd: KeyboardCommand): Boolean {
-            if (cmd.modifiers != 0) return false
-            return when (cmd.type) {
-                KeyActionType.TEXT_CHAR -> cmd.textValue.isNotEmpty()
-                KeyActionType.SPECIAL_KEY -> cmd.keyCode == KeyEvent.KEYCODE_SPACE && cmd.textValue == " "
-                else -> false
-            }
-        }
+        internal fun isSendActionCommand(
+            cmd: KeyboardCommand,
+            settings: MacroPlaybackSettings
+        ): Boolean = RsmkEditorSendHandler.isSendActionCommand(cmd, settings)
 
         internal suspend fun executePlaybackPass(
             commands: List<KeyboardCommand>,
@@ -1116,202 +1119,21 @@ class MacroEngine(
             readSettings: () -> MacroPlaybackSettings,
             nanoClock: () -> Long,
             delayProvider: suspend (Long) -> Unit,
-            waitForPostSendClear: suspend () -> Unit = {},
-            onStepDispatch: (KeyboardCommand, MacroPlaybackSettings) -> Unit = { _, _ -> },
-            onBatchDispatch: ((List<KeyboardCommand>, String?, MacroPlaybackSettings) -> String)? = null,
+            waitForPostSendClear: (suspend () -> Unit)? = null,
+            onStepDispatch: ((KeyboardCommand, MacroPlaybackSettings) -> Unit)? = null,
+            onStepDispatchWithPath: ((KeyboardCommand, MacroPlaybackSettings) -> String)? = null,
             onProgressUpdate: (Int, String, MacroPlaybackSettings, PlaybackBenchmarkMetrics) -> Unit = { _, _, _, _ -> }
         ): PlaybackBenchmarkMetrics? {
-            if (commands.isEmpty()) return null
-            val initialSettings = readSettings()
-            val passRef1xMs = commands.sumOf { initialSettings.effectiveBaseDelayMs(it.delayBeforeMs) }
-            val initialExpectedTargetMs = kotlin.math.round(
-                commands.sumOf { initialSettings.computeStepDelayDoubleMs(it.delayBeforeMs) }
-            ).toLong()
-
-            onProgressUpdate(
-                0,
-                commands.first().keyLabel,
-                initialSettings,
-                PlaybackBenchmarkMetrics(
-                    requestedMultiplierX = initialSettings.speedMultiplier(),
-                    isCustomDelayMode = initialSettings.timingMode == TimingMode.CUSTOM_SPEED || initialSettings.customStepDelayMs != null,
-                    reference1xDurationMs = passRef1xMs,
-                    expectedTargetDurationMs = initialExpectedTargetMs,
-                    actualElapsedMs = 0L,
-                    actualAchievedMultiplierX = 0f,
-                    completedCommands = 0,
-                    totalCommands = commands.size,
-                    dispatchedBatches = 0,
-                    executionPathLabel = "Starting",
-                    isRunning = true,
-                    lastPassTimestampMs = System.currentTimeMillis()
-                )
-            )
-
-            val passStartNs = nanoClock()
-            var pausedTotalNs = 0L
-            var targetDeadlineNs = 0.0
-            var expectedTargetAccumMs = 0.0
-            var lastUiProgressUpdateNs = 0L
-            var dispatchedBatches = 0
-            var lastExecPath = "Idle"
-
-            var index = 0
-            while (index < commands.size) {
-                if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                    val pauseStartNs = nanoClock()
-                    while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                        delayProvider(40L)
-                    }
-                    pausedTotalNs += (nanoClock() - pauseStartNs).coerceAtLeast(0L)
-                }
-                if (readPlaybackStatus() != PlaybackStatus.PLAYING) {
-                    return null
-                }
-
-                // Read live settings before each chunk so speed / batching updates apply mid-run!
-                val stepSettings = readSettings()
-                val maxBatch = if (onBatchDispatch != null || stepSettings.smartBatchText) {
-                    stepSettings.effectiveMaxBatchChars().coerceAtLeast(1)
-                } else {
-                    1
-                }
-
-                var endExclusive = index + 1
-                if (maxBatch > 1 && isBatchablePlainTextCommand(commands[index])) {
-                    while (endExclusive < commands.size &&
-                        (endExclusive - index) < maxBatch &&
-                        isBatchablePlainTextCommand(commands[endExclusive])
-                    ) {
-                        endExclusive++
-                    }
-                }
-
-                val chunk = commands.subList(index, endExclusive)
-                val batchText = if (chunk.size > 1) {
-                    buildString(chunk.size) {
-                        for (c in chunk) append(c.textValue)
-                    }
-                } else {
-                    null
-                }
-
-                var chunkDelayDoubleMs = 0.0
-                for (c in chunk) {
-                    chunkDelayDoubleMs += stepSettings.computeStepDelayDoubleMs(c.delayBeforeMs)
-                }
-                expectedTargetAccumMs += chunkDelayDoubleMs
-                targetDeadlineNs += chunkDelayDoubleMs * 1_000_000.0
-
-                val activeBeforeWaitNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
-                val waitNsNeeded = (targetDeadlineNs - activeBeforeWaitNs.toDouble()).coerceAtLeast(0.0)
-                val waitMsNeeded = kotlin.math.floor(waitNsNeeded / 1_000_000.0).toLong().coerceAtLeast(0L)
-
-                if (waitMsNeeded > 0L) {
-                    val ok = waitRespectingPauseAndCancel(
-                        totalMs = waitMsNeeded,
-                        readPlaybackStatus = readPlaybackStatus,
-                        nanoClock = nanoClock,
-                        delayProvider = delayProvider
-                    ) { pausedDeltaNs ->
-                        pausedTotalNs += pausedDeltaNs
-                    }
-                    if (!ok) return null
-                }
-
-                if (chunk.first().type != KeyActionType.DELAY) {
-                    waitForPostSendClear()
-                }
-                if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                    val pauseStartNs = nanoClock()
-                    while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
-                        delayProvider(40L)
-                    }
-                    pausedTotalNs += (nanoClock() - pauseStartNs).coerceAtLeast(0L)
-                }
-                if (readPlaybackStatus() != PlaybackStatus.PLAYING) return null
-
-                dispatchedBatches++
-                lastExecPath = if (onBatchDispatch != null) {
-                    onBatchDispatch(chunk, batchText, stepSettings)
-                } else {
-                    for (cmdInChunk in chunk) {
-                        onStepDispatch(cmdInChunk, stepSettings)
-                    }
-                    if (chunk.size > 1) "Batch" else "Key-by-Key"
-                }
-
-                val completedCount = endExclusive
-                val postDispatchActiveNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
-                // Rebase deadline clock only if actual execution slipped >50ms behind schedule
-                if (postDispatchActiveNs.toDouble() - targetDeadlineNs > 50_000_000.0) {
-                    targetDeadlineNs = postDispatchActiveNs.toDouble()
-                }
-
-                val isLast = endExclusive >= commands.size
-                val shouldRefreshUi = waitMsNeeded >= 10L ||
-                    index == 0 ||
-                    isLast ||
-                    (postDispatchActiveNs - lastUiProgressUpdateNs) >= 40_000_000L
-
-                if (shouldRefreshUi) {
-                    lastUiProgressUpdateNs = postDispatchActiveNs
-                    val activeElapsedMs = (postDispatchActiveNs / 1_000_000L).coerceAtLeast(0L)
-                    val partialRef1xMs = commands.take(completedCount).sumOf { stepSettings.effectiveBaseDelayMs(it.delayBeforeMs) }
-                    val liveMeasuredX = if (activeElapsedMs > 0L && partialRef1xMs > 0L) {
-                        (partialRef1xMs.toDouble() / activeElapsedMs.toDouble()).toFloat()
-                    } else {
-                        0f
-                    }
-                    val stepLabel = if (chunk.size > 1) "Batch(${chunk.size})" else chunk.first().keyLabel
-                    onProgressUpdate(
-                        endExclusive - 1,
-                        stepLabel,
-                        stepSettings,
-                        PlaybackBenchmarkMetrics(
-                            requestedMultiplierX = stepSettings.speedMultiplier(),
-                            isCustomDelayMode = stepSettings.timingMode == TimingMode.CUSTOM_SPEED || stepSettings.customStepDelayMs != null,
-                            reference1xDurationMs = passRef1xMs,
-                            expectedTargetDurationMs = kotlin.math.round(expectedTargetAccumMs).toLong(),
-                            actualElapsedMs = activeElapsedMs,
-                            actualAchievedMultiplierX = liveMeasuredX,
-                            completedCommands = completedCount,
-                            totalCommands = commands.size,
-                            dispatchedBatches = dispatchedBatches,
-                            executionPathLabel = lastExecPath,
-                            isRunning = !isLast,
-                            lastPassTimestampMs = System.currentTimeMillis()
-                        )
-                    )
-                }
-
-                if (waitMsNeeded == 0L) {
-                    yield()
-                }
-                index = endExclusive
-            }
-
-            val passEndActiveNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
-            val finalActualMs = (passEndActiveNs / 1_000_000L).coerceAtLeast(0L)
-            val endSettings = readSettings()
-            val finalAchievedX = if (passRef1xMs > 0L && passEndActiveNs > 0L) {
-                (passRef1xMs.toDouble() * 1_000_000.0 / passEndActiveNs.toDouble()).toFloat()
-            } else {
-                0f
-            }
-            return PlaybackBenchmarkMetrics(
-                requestedMultiplierX = endSettings.speedMultiplier(),
-                isCustomDelayMode = endSettings.timingMode == TimingMode.CUSTOM_SPEED || endSettings.customStepDelayMs != null,
-                reference1xDurationMs = passRef1xMs,
-                expectedTargetDurationMs = kotlin.math.round(expectedTargetAccumMs).toLong(),
-                actualElapsedMs = finalActualMs,
-                actualAchievedMultiplierX = finalAchievedX,
-                completedCommands = commands.size,
-                totalCommands = commands.size,
-                dispatchedBatches = dispatchedBatches,
-                executionPathLabel = lastExecPath,
-                isRunning = false,
-                lastPassTimestampMs = System.currentTimeMillis()
+            return RSMKFastTypingEngine.executePass(
+                commands = commands,
+                readPlaybackStatus = readPlaybackStatus,
+                readSettings = readSettings,
+                nanoClock = nanoClock,
+                delayProvider = delayProvider,
+                waitForPostSendClear = waitForPostSendClear,
+                onStepDispatch = onStepDispatch,
+                onStepDispatchWithPath = onStepDispatchWithPath,
+                onProgressUpdate = onProgressUpdate
             )
         }
     }

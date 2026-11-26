@@ -658,89 +658,7 @@ fun MainRecorderScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    WindowsCheckbox(
-                        checked = settings.smartBatchText,
-                        label = "Smart batch plain text (Fast 5X–50X, keeps Enter & shortcuts separate)",
-                        onCheckedChange = { checked ->
-                            onUpdateSettings { it.copy(smartBatchText = checked) }
-                        },
-                        testTag = "smart_batch_text_checkbox"
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    // Honest Requested vs Measured Speed & Duration Telemetry Box
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color.White)
-                            .border(1.dp, WinPalette.GroupBoxBorder)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        val reqText = settings.formatMultiplierLabel(
-                            if (benchmarkMetrics.isRunning || benchmarkMetrics.lastPassTimestampMs > 0L)
-                                benchmarkMetrics.requestedMultiplierX
-                            else settings.speedMultiplier()
-                        )
-                        val measText = if (benchmarkMetrics.actualAchievedMultiplierX > 0f) {
-                            String.format(java.util.Locale.US, "%.2fX", benchmarkMetrics.actualAchievedMultiplierX)
-                        } else {
-                            "— (Run Play to measure)"
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Requested: $reqText",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = WinPalette.AccentBlue
-                            )
-                            Text(
-                                text = "Measured: $measText",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = WinPalette.PlayGreen
-                            )
-                        }
-                        if (benchmarkMetrics.lastPassTimestampMs > 0L || benchmarkMetrics.isRunning) {
-                            Text(
-                                text = "Actual: ${benchmarkMetrics.actualElapsedMs}ms | Target: ${benchmarkMetrics.expectedTargetDurationMs}ms | 1X Ref: ${benchmarkMetrics.reference1xDurationMs}ms (${benchmarkMetrics.completedCommands}/${benchmarkMetrics.totalCommands} keys)",
-                                fontSize = 10.5.sp,
-                                color = WinPalette.TextSecondary
-                            )
-                            Text(
-                                text = "Path: ${benchmarkMetrics.executionPathLabel} (${benchmarkMetrics.dispatchedBatches} dispatches)",
-                                fontSize = 10.5.sp,
-                                color = WinPalette.TextPrimary
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = when {
-                                    fastImeSelected -> "Hybrid Fast IME: ACTIVE (Fastest Direct Input)"
-                                    fastImeEnabled -> "Hybrid Fast IME: Enabled (Switch keyboard for max speed)"
-                                    else -> "Optional: Enable Fast IME for direct 20X–50X typing"
-                                },
-                                fontSize = 10.sp,
-                                color = if (fastImeSelected) WinPalette.PlayGreen else WinPalette.TextSecondary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (!fastImeSelected) {
-                                WindowsButton(
-                                    text = if (fastImeEnabled) "Switch IME" else "Enable IME",
-                                    onClick = if (fastImeEnabled) onShowImePicker else onOpenImeSettings,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp),
-                                    modifier = Modifier.height(22.dp)
-                                )
-                            }
-                        }
-                    }
+                    Spacer(Modifier.height(6.dp))
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -783,7 +701,7 @@ fun MainRecorderScreen(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    // Quick Speed Presets (0ms, 1ms, 5ms, 10ms, 20ms, 30ms, 50ms, 100ms)
+                    // Quick Speed Presets (0ms, 1ms, 2ms, 5ms, 10ms, 20ms, 30ms, 50ms, 100ms)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -792,7 +710,7 @@ fun MainRecorderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Presets:", fontSize = 11.sp, color = WinPalette.TextSecondary)
-                        listOf(0L, 1L, 5L, 10L, 20L, 30L, 50L, 100L).forEach { preset ->
+                        listOf(0L, 1L, 2L, 5L, 10L, 20L, 30L, 50L, 100L).forEach { preset ->
                             val active = isCustomMode && settings.effectiveCustomDelayMs() == preset
                             WindowsButton(
                                 text = "${preset}ms",
@@ -858,10 +776,102 @@ fun MainRecorderScreen(
                     if (settings.effectiveCustomDelayMs() == 0L) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "0ms skips software wait completely and dispatches at Android Accessibility OS speed.",
+                            text = "0ms skips software wait completely and dispatches character-by-character at max Android IPC speed.",
                             fontSize = 10.5.sp,
                             color = WinPalette.TextSecondary
                         )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+
+                // Unified Requested vs Measured Speed & Duration Telemetry Box (1-by-1 mode)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.White)
+                        .border(1.dp, WinPalette.GroupBoxBorder)
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val reqText = if (isCustomMode) {
+                        settings.speedDisplayLabel()
+                    } else {
+                        settings.formatMultiplierLabel(
+                            if (benchmarkMetrics.isRunning || benchmarkMetrics.lastPassTimestampMs > 0L)
+                                benchmarkMetrics.requestedMultiplierX
+                            else settings.speedMultiplier()
+                        )
+                    }
+                    val measText = if (benchmarkMetrics.actualAchievedMultiplierX > 0f || benchmarkMetrics.avgMsPerKey > 0f) {
+                        String.format(
+                            java.util.Locale.US,
+                            "%.2fX (%.2fms/key)",
+                            benchmarkMetrics.actualAchievedMultiplierX,
+                            benchmarkMetrics.avgMsPerKey
+                        )
+                    } else {
+                        "— (Run Play to measure)"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Requested: $reqText",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = WinPalette.AccentBlue
+                        )
+                        Text(
+                            text = "Measured: $measText",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = WinPalette.PlayGreen
+                        )
+                    }
+                    if (benchmarkMetrics.lastPassTimestampMs > 0L || benchmarkMetrics.isRunning) {
+                        Text(
+                            text = "Actual: ${benchmarkMetrics.actualElapsedMs}ms | Target: ${benchmarkMetrics.expectedTargetDurationMs}ms | 1X Ref: ${benchmarkMetrics.reference1xDurationMs}ms (${benchmarkMetrics.completedCommands}/${benchmarkMetrics.totalCommands} keys)",
+                            fontSize = 10.5.sp,
+                            color = WinPalette.TextSecondary
+                        )
+                        Text(
+                            text = "Path: ${benchmarkMetrics.executionPathLabel} • Graphemes: ${benchmarkMetrics.graphemeUnitsExecuted} • Sent: ${benchmarkMetrics.messagesSentCount} • IME IPCs: ${benchmarkMetrics.imeCallCount} | Acc IPCs: ${benchmarkMetrics.accessibilityCallCount}",
+                            fontSize = 10.5.sp,
+                            color = WinPalette.TextPrimary
+                        )
+                        benchmarkMetrics.stoppedReason?.let { stopMsg ->
+                            Text(
+                                text = stopMsg,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WinPalette.RecordRed
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                fastImeSelected -> "Headless Fast IME: ACTIVE (Zero-UI 1-by-1 keystrokes)"
+                                fastImeEnabled -> "Headless Fast IME: Enabled (Switch keyboard for max 1-by-1 speed)"
+                                else -> "Optional: Enable Headless Fast IME for max 1-by-1 speed"
+                            },
+                            fontSize = 10.sp,
+                            color = if (fastImeSelected) WinPalette.PlayGreen else WinPalette.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!fastImeSelected) {
+                            WindowsButton(
+                                text = if (fastImeEnabled) "Switch IME" else "Enable IME",
+                                onClick = if (fastImeEnabled) onShowImePicker else onOpenImeSettings,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp),
+                                modifier = Modifier.height(22.dp)
+                            )
+                        }
                     }
                 }
             }
