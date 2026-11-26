@@ -66,7 +66,8 @@ data class MacroPlaybackSettings(
     val delaySeconds: Int = 0,
     val randomDelayEnabled: Boolean = false,
     val preStartDelayMs: Long = 0L,
-    val speedSliderPosition: Float = 0.5f,
+    val speedSliderPosition: Float = 0.0f,
+    val speedMultiplierX: Float = 1.0f,
     val customStepDelayMs: Long? = null,
     val timingMode: TimingMode = TimingMode.ORIGINAL_TIMING,
     val speedMinMs: Long = 0L,
@@ -86,11 +87,24 @@ data class MacroPlaybackSettings(
     }
 
     fun speedMultiplier(): Float {
-        // 0.0 -> 0.25x (Slow), 0.5 -> 1.0x (Normal), 1.0 -> 4.0x (Fast)
-        return if (speedSliderPosition <= 0.5f) {
-            0.25f + (speedSliderPosition / 0.5f) * 0.75f
+        return speedMultiplierX.coerceIn(MIN_SPEED_MULTIPLIER_X, MAX_SPEED_MULTIPLIER_X)
+    }
+
+    fun multiplierToSliderPosition(multiplier: Float = speedMultiplier()): Float {
+        val clamped = multiplier.coerceIn(MIN_SPEED_MULTIPLIER_X, MAX_SPEED_MULTIPLIER_X)
+        return ((clamped - MIN_SPEED_MULTIPLIER_X) / (MAX_SPEED_MULTIPLIER_X - MIN_SPEED_MULTIPLIER_X)).coerceIn(0f, 1f)
+    }
+
+    fun sliderPositionToMultiplier(position: Float): Float {
+        val raw = MIN_SPEED_MULTIPLIER_X + position.coerceIn(0f, 1f) * (MAX_SPEED_MULTIPLIER_X - MIN_SPEED_MULTIPLIER_X)
+        return kotlin.math.round(raw).coerceIn(MIN_SPEED_MULTIPLIER_X, MAX_SPEED_MULTIPLIER_X)
+    }
+
+    fun effectiveSliderPosition(): Float {
+        return if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+            speedSliderPosition.coerceIn(0f, 1f)
         } else {
-            1.0f + ((speedSliderPosition - 0.5f) / 0.5f) * 3.0f
+            multiplierToSliderPosition(speedMultiplier())
         }
     }
 
@@ -111,17 +125,40 @@ data class MacroPlaybackSettings(
         return (customStepDelayMs ?: sliderPositionToCustomMs(speedSliderPosition)).coerceIn(0L, 60_000L)
     }
 
-    fun computeStepDelayMs(originalCmdDelayMs: Long): Long {
+    fun effectiveBaseDelayMs(originalCmdDelayMs: Long): Long {
         val safeOriginal = originalCmdDelayMs.coerceAtLeast(0L)
+        return if (optimizeSpeed) safeOriginal.coerceAtMost(280L) else safeOriginal
+    }
+
+    fun computeStepDelayDoubleMs(originalCmdDelayMs: Long): Double {
+        if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+            return effectiveCustomDelayMs().toDouble()
+        }
+        val base = effectiveBaseDelayMs(originalCmdDelayMs).toDouble()
+        val mult = speedMultiplier().toDouble().coerceAtLeast(1.0)
+        return (base / mult).coerceAtLeast(0.0)
+    }
+
+    fun computeStepDelayMs(originalCmdDelayMs: Long): Long {
         if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
             return effectiveCustomDelayMs()
         }
-        val base = if (optimizeSpeed) safeOriginal.coerceAtMost(280L) else safeOriginal
+        val base = effectiveBaseDelayMs(originalCmdDelayMs)
         val mult = speedMultiplier()
         if (kotlin.math.abs(mult - 1.0f) < 0.01f) {
             return base
         }
-        return (base / mult).toLong().coerceAtLeast(0L)
+        return (base / mult.toDouble()).toLong().coerceAtLeast(0L)
+    }
+
+    fun formatMultiplierLabel(multiplier: Float = speedMultiplier()): String {
+        val clamped = multiplier.coerceIn(MIN_SPEED_MULTIPLIER_X, MAX_SPEED_MULTIPLIER_X)
+        val roundedInt = kotlin.math.round(clamped).toInt()
+        return if (kotlin.math.abs(clamped - roundedInt) < 0.05f) {
+            "${roundedInt}X"
+        } else {
+            String.format(java.util.Locale.US, "%.1fX", clamped)
+        }
     }
 
     fun speedDisplayLabel(): String {
@@ -129,8 +166,8 @@ data class MacroPlaybackSettings(
             val ms = effectiveCustomDelayMs()
             if (ms == 0L) "0ms (Max OS Speed)" else "${ms}ms / step"
         } else {
-            val pct = (speedMultiplier() * 100).toInt()
-            if (pct == 100) "Original (100%)" else "Original × ${pct}%"
+            val label = formatMultiplierLabel()
+            if (label == "1X") "1X (Tasker Ref Speed)" else "$label Speed"
         }
     }
 
@@ -138,7 +175,27 @@ data class MacroPlaybackSettings(
         if (!delayBetweenRepeatsEnabled) return 0L
         return ((delayHours * 3600L) + (delayMinutes * 60L) + delaySeconds) * 1000L
     }
+
+    companion object {
+        const val MIN_SPEED_MULTIPLIER_X: Float = 1.0f
+        const val MAX_SPEED_MULTIPLIER_X: Float = 50.0f
+        val SPEED_MULTIPLIER_PRESETS_X: List<Float> = listOf(1f, 2f, 5f, 10f, 20f, 30f, 40f, 48f, 50f)
+    }
 }
+
+data class PlaybackBenchmarkMetrics(
+    val requestedMultiplierX: Float = 1.0f,
+    val isCustomDelayMode: Boolean = false,
+    val reference1xDurationMs: Long = 0L,
+    val expectedTargetDurationMs: Long = 0L,
+    val actualElapsedMs: Long = 0L,
+    val actualAchievedMultiplierX: Float = 0f,
+    val completedCommands: Int = 0,
+    val totalCommands: Int = 0,
+    val isRunning: Boolean = false,
+    val lastPassTimestampMs: Long = 0L
+)
+
 
 @JsonClass(generateAdapter = true)
 data class MacroRecording(

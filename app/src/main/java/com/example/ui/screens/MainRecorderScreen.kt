@@ -61,6 +61,7 @@ import com.example.data.model.DurationUnit
 import com.example.data.model.KeyShortcutBinding
 import com.example.data.model.MacroPlaybackSettings
 import com.example.data.model.MacroRecording
+import com.example.data.model.PlaybackBenchmarkMetrics
 import com.example.data.model.PlaybackStatus
 import com.example.data.model.RecorderStatus
 import com.example.data.model.RepeatMode
@@ -87,6 +88,7 @@ fun MainRecorderScreen(
     recorderStatus: RecorderStatus,
     playbackStatus: PlaybackStatus,
     statusText: String,
+    benchmarkMetrics: PlaybackBenchmarkMetrics = PlaybackBenchmarkMetrics(),
     shortcuts: Map<ShortcutAction, KeyShortcutBinding>,
     connectedKeyboards: List<ConnectedKeyboardInfo>,
     accessibilityConnected: Boolean,
@@ -116,6 +118,7 @@ fun MainRecorderScreen(
     onUpdateSettings: ((MacroPlaybackSettings) -> MacroPlaybackSettings) -> Unit,
     onUpdateTimingMode: (TimingMode) -> Unit,
     onUpdateSpeedSlider: (Float) -> Unit,
+    onUpdateSpeedMultiplierX: (Float?) -> Unit = {},
     onUpdateCustomSpeedMs: (Long?) -> Unit,
     onUpdateSpeedRange: (Long, Long, Long) -> Unit,
     onOpenFloatingExpanded: () -> Unit,
@@ -130,6 +133,14 @@ fun MainRecorderScreen(
     var showCapturePad by remember { mutableStateOf(false) }
     var customMsInput by remember(settings.customStepDelayMs, settings.timingMode) {
         mutableStateOf(settings.customStepDelayMs?.toString() ?: "")
+    }
+    var multiplierInput by remember(settings.speedMultiplierX, settings.timingMode) {
+        val m = settings.speedMultiplier()
+        val rounded = kotlin.math.round(m).toInt()
+        mutableStateOf(
+            if (kotlin.math.abs(m - rounded) < 0.05f) rounded.toString()
+            else String.format(java.util.Locale.US, "%.1f", m)
+        )
     }
     var minMsInput by remember(settings.speedMinMs) { mutableStateOf(settings.speedMinMs.toString()) }
     var maxMsInput by remember(settings.speedMaxMs) { mutableStateOf(settings.speedMaxMs.toString()) }
@@ -539,7 +550,7 @@ fun MainRecorderScreen(
                 )
             }
 
-            // Middle GroupBox 2: Repeat Speed Setting & Customizable TrackBar
+            // Middle GroupBox 2: Repeat Speed Setting (1X..50X Multiplier + Custom ms)
             WindowsGroupBox(title = "Repeat Speed Setting") {
                 val isCustomMode = settings.timingMode == TimingMode.CUSTOM_SPEED || settings.customStepDelayMs != null
                 val (normMin, normMax, normStep) = settings.normalizedSpeedRange()
@@ -553,7 +564,7 @@ fun MainRecorderScreen(
                 ) {
                     WindowsRadioButton(
                         selected = !isCustomMode,
-                        label = "Original Timing",
+                        label = "Multiplier (1X – 50X)",
                         onClick = { onUpdateTimingMode(TimingMode.ORIGINAL_TIMING) },
                         testTag = "timing_original_radio"
                     )
@@ -566,135 +577,260 @@ fun MainRecorderScreen(
                 }
 
                 WindowsTrackBar(
-                    value = settings.speedSliderPosition,
+                    value = settings.effectiveSliderPosition(),
                     onValueChange = onUpdateSpeedSlider,
-                    leftLabel = if (isCustomMode) "${normMin} ms" else "Slow (0.25x)",
-                    centerLabel = if (isCustomMode) "${midMs} ms" else "Normal (1x)",
-                    rightLabel = if (isCustomMode) "${normMax} ms" else "Fast (4x)",
-                    tickCount = if (isCustomMode) stepTicks else 10,
+                    leftLabel = if (isCustomMode) "${normMin} ms" else "1X (Tasker)",
+                    centerLabel = if (isCustomMode) "${midMs} ms" else "25X",
+                    rightLabel = if (isCustomMode) "${normMax} ms" else "50X",
+                    tickCount = if (isCustomMode) stepTicks else 24,
                     testTag = "speed_slider"
                 )
                 Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Active: ${settings.speedDisplayLabel()}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = WinPalette.AccentBlue,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text("Custom ms:", fontSize = 11.5.sp, color = WinPalette.TextSecondary)
-                    WindowsTextBox(
-                        value = customMsInput,
-                        onValueChange = { raw ->
-                            val clean = raw.filter { it.isDigit() }.take(5)
-                            customMsInput = clean
-                            val parsed = clean.toLongOrNull()
-                            if (parsed != null) {
-                                onUpdateCustomSpeedMs(parsed)
-                            } else if (clean.isEmpty()) {
-                                onUpdateCustomSpeedMs(null)
-                            }
-                        },
-                        placeholder = "auto",
-                        modifier = Modifier.width(64.dp).height(28.dp),
-                        testTag = "custom_speed_ms_input"
-                    )
-                    WindowsButton(
-                        text = "Auto",
-                        onClick = {
-                            customMsInput = ""
-                            onUpdateCustomSpeedMs(null)
-                        },
-                        enabled = isCustomMode || kotlin.math.abs(settings.speedSliderPosition - 0.5f) > 0.01f,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp)
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                // Quick Speed Presets (0ms, 5ms, 10ms, 20ms, 50ms, 100ms)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Presets:", fontSize = 11.sp, color = WinPalette.TextSecondary)
-                    listOf(0L, 1L, 5L, 10L, 20L, 30L, 50L, 100L).forEach { preset ->
-                        val active = isCustomMode && settings.effectiveCustomDelayMs() == preset
-                        WindowsButton(
-                            text = "${preset}ms",
-                            onClick = {
-                                customMsInput = preset.toString()
-                                onUpdateCustomSpeedMs(preset)
+
+                if (!isCustomMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Requested: ${settings.speedDisplayLabel()}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = WinPalette.AccentBlue,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("Speed X (1-50):", fontSize = 11.sp, color = WinPalette.TextSecondary)
+                        WindowsTextBox(
+                            value = multiplierInput,
+                            onValueChange = { raw ->
+                                val clean = raw.filter { it.isDigit() || it == '.' }.take(5)
+                                multiplierInput = clean
+                                val parsed = clean.toFloatOrNull()
+                                if (parsed != null && parsed >= 1.0f) {
+                                    onUpdateSpeedMultiplierX(parsed.coerceIn(1.0f, 50.0f))
+                                } else if (clean.isEmpty()) {
+                                    onUpdateSpeedMultiplierX(1.0f)
+                                }
                             },
-                            isPrimary = active,
-                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
-                            modifier = Modifier.height(26.dp)
+                            placeholder = "1-50",
+                            modifier = Modifier.width(60.dp).height(28.dp),
+                            testTag = "speed_multiplier_x_input"
+                        )
+                        WindowsButton(
+                            text = "1X",
+                            onClick = {
+                                multiplierInput = "1"
+                                onUpdateSpeedMultiplierX(1.0f)
+                            },
+                            enabled = kotlin.math.abs(settings.speedMultiplier() - 1.0f) > 0.05f,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp)
                         )
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-                // Customizable TrackBar Range (Start ms, End ms, Step ms)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Range Start:", fontSize = 11.sp, color = WinPalette.TextSecondary)
-                    WindowsTextBox(
-                        value = minMsInput,
-                        onValueChange = { raw ->
-                            val clean = raw.filter { it.isDigit() }.take(5)
-                            minMsInput = clean
-                            clean.toLongOrNull()?.let { startVal ->
-                                onUpdateSpeedRange(startVal, settings.speedMaxMs, settings.speedStepMs)
+                    Spacer(Modifier.height(6.dp))
+                    // 1X..50X Quick Presets (1X, 2X, 5X, 10X, 20X, 30X, 40X, 48X, 50X)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Presets:", fontSize = 11.sp, color = WinPalette.TextSecondary)
+                        MacroPlaybackSettings.SPEED_MULTIPLIER_PRESETS_X.forEach { presetX ->
+                            val label = "${presetX.toInt()}X"
+                            val active = kotlin.math.abs(settings.speedMultiplier() - presetX) < 0.05f
+                            WindowsButton(
+                                text = label,
+                                onClick = {
+                                    multiplierInput = presetX.toInt().toString()
+                                    onUpdateSpeedMultiplierX(presetX)
+                                },
+                                isPrimary = active,
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                                modifier = Modifier.height(26.dp),
+                                testTag = "speed_preset_${presetX.toInt()}x"
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    // Honest Requested vs Measured Speed & Duration Telemetry Box
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White)
+                            .border(1.dp, WinPalette.GroupBoxBorder)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val reqText = settings.formatMultiplierLabel(
+                            if (benchmarkMetrics.isRunning || benchmarkMetrics.lastPassTimestampMs > 0L)
+                                benchmarkMetrics.requestedMultiplierX
+                            else settings.speedMultiplier()
+                        )
+                        val measText = if (benchmarkMetrics.actualAchievedMultiplierX > 0f) {
+                            String.format(java.util.Locale.US, "%.2fX", benchmarkMetrics.actualAchievedMultiplierX)
+                        } else {
+                            "— (Run Play to measure)"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Requested: $reqText",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = WinPalette.AccentBlue
+                            )
+                            Text(
+                                text = "Measured: $measText",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = WinPalette.PlayGreen
+                            )
+                        }
+                        if (benchmarkMetrics.lastPassTimestampMs > 0L || benchmarkMetrics.isRunning) {
+                            Text(
+                                text = "Actual: ${benchmarkMetrics.actualElapsedMs}ms | Target: ${benchmarkMetrics.expectedTargetDurationMs}ms | 1X Ref: ${benchmarkMetrics.reference1xDurationMs}ms (${benchmarkMetrics.completedCommands}/${benchmarkMetrics.totalCommands} keys)",
+                                fontSize = 10.5.sp,
+                                color = WinPalette.TextSecondary
+                            )
+                            if (benchmarkMetrics.actualAchievedMultiplierX > 0f &&
+                                benchmarkMetrics.requestedMultiplierX > 1.25f &&
+                                benchmarkMetrics.actualAchievedMultiplierX < benchmarkMetrics.requestedMultiplierX * 0.85f
+                            ) {
+                                Text(
+                                    text = "Note: Real speedup is bounded by Android Accessibility IPC & target app processing latency.",
+                                    fontSize = 10.sp,
+                                    color = WinPalette.PauseAmber
+                                )
                             }
-                        },
-                        modifier = Modifier.width(50.dp).height(26.dp),
-                        testTag = "trackbar_start_ms_input"
-                    )
-                    Text("End:", fontSize = 11.sp, color = WinPalette.TextSecondary)
-                    WindowsTextBox(
-                        value = maxMsInput,
-                        onValueChange = { raw ->
-                            val clean = raw.filter { it.isDigit() }.take(5)
-                            maxMsInput = clean
-                            clean.toLongOrNull()?.let { endVal ->
-                                onUpdateSpeedRange(settings.speedMinMs, endVal, settings.speedStepMs)
-                            }
-                        },
-                        modifier = Modifier.width(56.dp).height(26.dp),
-                        testTag = "trackbar_end_ms_input"
-                    )
-                    Text("Step:", fontSize = 11.sp, color = WinPalette.TextSecondary)
-                    WindowsTextBox(
-                        value = stepMsInput,
-                        onValueChange = { raw ->
-                            val clean = raw.filter { it.isDigit() }.take(4)
-                            stepMsInput = clean
-                            clean.toLongOrNull()?.let { stepVal ->
-                                onUpdateSpeedRange(settings.speedMinMs, settings.speedMaxMs, stepVal)
-                            }
-                        },
-                        modifier = Modifier.width(46.dp).height(26.dp),
-                        testTag = "trackbar_step_ms_input"
-                    )
-                }
-                if (isCustomMode && settings.effectiveCustomDelayMs() == 0L) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "0ms skips software wait completely and dispatches at Android Accessibility OS speed.",
-                        fontSize = 10.5.sp,
-                        color = WinPalette.TextSecondary
-                    )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Active: ${settings.speedDisplayLabel()}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = WinPalette.AccentBlue,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("Custom ms:", fontSize = 11.5.sp, color = WinPalette.TextSecondary)
+                        WindowsTextBox(
+                            value = customMsInput,
+                            onValueChange = { raw ->
+                                val clean = raw.filter { it.isDigit() }.take(5)
+                                customMsInput = clean
+                                val parsed = clean.toLongOrNull()
+                                if (parsed != null) {
+                                    onUpdateCustomSpeedMs(parsed)
+                                } else if (clean.isEmpty()) {
+                                    onUpdateCustomSpeedMs(null)
+                                }
+                            },
+                            placeholder = "auto",
+                            modifier = Modifier.width(64.dp).height(28.dp),
+                            testTag = "custom_speed_ms_input"
+                        )
+                        WindowsButton(
+                            text = "1X Ref",
+                            onClick = {
+                                customMsInput = ""
+                                onUpdateCustomSpeedMs(null)
+                            },
+                            enabled = true,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    // Quick Speed Presets (0ms, 1ms, 5ms, 10ms, 20ms, 30ms, 50ms, 100ms)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Presets:", fontSize = 11.sp, color = WinPalette.TextSecondary)
+                        listOf(0L, 1L, 5L, 10L, 20L, 30L, 50L, 100L).forEach { preset ->
+                            val active = isCustomMode && settings.effectiveCustomDelayMs() == preset
+                            WindowsButton(
+                                text = "${preset}ms",
+                                onClick = {
+                                    customMsInput = preset.toString()
+                                    onUpdateCustomSpeedMs(preset)
+                                },
+                                isPrimary = active,
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    // Customizable TrackBar Range (Start ms, End ms, Step ms)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Range Start:", fontSize = 11.sp, color = WinPalette.TextSecondary)
+                        WindowsTextBox(
+                            value = minMsInput,
+                            onValueChange = { raw ->
+                                val clean = raw.filter { it.isDigit() }.take(5)
+                                minMsInput = clean
+                                clean.toLongOrNull()?.let { startVal ->
+                                    onUpdateSpeedRange(startVal, settings.speedMaxMs, settings.speedStepMs)
+                                }
+                            },
+                            modifier = Modifier.width(50.dp).height(26.dp),
+                            testTag = "trackbar_start_ms_input"
+                        )
+                        Text("End:", fontSize = 11.sp, color = WinPalette.TextSecondary)
+                        WindowsTextBox(
+                            value = maxMsInput,
+                            onValueChange = { raw ->
+                                val clean = raw.filter { it.isDigit() }.take(5)
+                                maxMsInput = clean
+                                clean.toLongOrNull()?.let { endVal ->
+                                    onUpdateSpeedRange(settings.speedMinMs, endVal, settings.speedStepMs)
+                                }
+                            },
+                            modifier = Modifier.width(56.dp).height(26.dp),
+                            testTag = "trackbar_end_ms_input"
+                        )
+                        Text("Step:", fontSize = 11.sp, color = WinPalette.TextSecondary)
+                        WindowsTextBox(
+                            value = stepMsInput,
+                            onValueChange = { raw ->
+                                val clean = raw.filter { it.isDigit() }.take(4)
+                                stepMsInput = clean
+                                clean.toLongOrNull()?.let { stepVal ->
+                                    onUpdateSpeedRange(settings.speedMinMs, settings.speedMaxMs, stepVal)
+                                }
+                            },
+                            modifier = Modifier.width(46.dp).height(26.dp),
+                            testTag = "trackbar_step_ms_input"
+                        )
+                    }
+                    if (settings.effectiveCustomDelayMs() == 0L) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "0ms skips software wait completely and dispatches at Android Accessibility OS speed.",
+                            fontSize = 10.5.sp,
+                            color = WinPalette.TextSecondary
+                        )
+                    }
                 }
             }
 

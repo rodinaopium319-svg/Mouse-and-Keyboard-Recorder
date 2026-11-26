@@ -787,6 +787,113 @@ class ExampleUnitTest {
             assertEquals(85L, cmds[6].delayBeforeMs)
         }
     }
+
+    @Test
+    fun `speed multipliers 1X to 50X compute exact fractional and integer delays`() {
+        val presets = listOf(1f, 2f, 5f, 10f, 20f, 30f, 40f, 48f, 50f)
+        for (x in presets) {
+            val s = MacroPlaybackSettings(
+                timingMode = TimingMode.ORIGINAL_TIMING,
+                speedMultiplierX = x
+            )
+            assertEquals(x, s.speedMultiplier(), 0.001f)
+            assertEquals(80.0 / x.toDouble(), s.computeStepDelayDoubleMs(80L), 0.0001)
+            val sliderPos = s.multiplierToSliderPosition(x)
+            assertEquals(x, s.sliderPositionToMultiplier(sliderPos), 0.5f)
+        }
+
+        val fractional = MacroPlaybackSettings(
+            timingMode = TimingMode.ORIGINAL_TIMING,
+            speedMultiplierX = 48.0f
+        )
+        assertEquals(20.0 / 48.0, fractional.computeStepDelayDoubleMs(20L), 0.0001)
+        assertEquals("48X", fractional.formatMultiplierLabel())
+
+        // Out of bounds clamping
+        assertEquals(1.0f, MacroPlaybackSettings(speedMultiplierX = 0.1f).speedMultiplier(), 0.001f)
+        assertEquals(50.0f, MacroPlaybackSettings(speedMultiplierX = 99.0f).speedMultiplier(), 0.001f)
+    }
+
+    @Test
+    fun `generic placeholder resolver separates empty hint from genuine user text across languages`() {
+        // Case 1: Empty box where node.text exposes localized RTL placeholder with Bidi mark and flag=false
+        val resolvedHiddenBidiHint = com.example.service.KeyboardMacroAccessibilityService.resolveEditableText(
+            rawText = "\u200Fالرسالة",
+            hintText = "الرسالة",
+            isShowingHintText = false,
+            contentDescription = null,
+            tooltipText = null,
+            extras = null,
+            selectionStart = -1,
+            selectionEnd = -1
+        )
+        assertEquals("", resolvedHiddenBidiHint)
+
+        // Case 2: Standard API 26+ isShowingHintText = true
+        val resolvedFlagTrue = com.example.service.KeyboardMacroAccessibilityService.resolveEditableText(
+            rawText = "Message",
+            hintText = "Message",
+            isShowingHintText = true,
+            contentDescription = null,
+            tooltipText = null,
+            extras = null,
+            selectionStart = 0,
+            selectionEnd = 0
+        )
+        assertEquals("", resolvedFlagTrue)
+
+        // Case 3: Ellipsis mismatch ("Write a message…" vs "Write a message...")
+        val resolvedEllipsis = com.example.service.KeyboardMacroAccessibilityService.resolveEditableText(
+            rawText = "Write a message\u2026",
+            hintText = "Write a message...",
+            isShowingHintText = false,
+            contentDescription = null,
+            tooltipText = null,
+            extras = null,
+            selectionStart = 0,
+            selectionEnd = 0
+        )
+        assertEquals("", resolvedEllipsis)
+
+        // Case 4: Custom field exposes placeholder only in contentDescription while cursor is at start
+        val resolvedDescPlaceholder = com.example.service.KeyboardMacroAccessibilityService.resolveEditableText(
+            rawText = "Aa",
+            hintText = null,
+            isShowingHintText = false,
+            contentDescription = "Aa",
+            tooltipText = null,
+            extras = null,
+            selectionStart = -1,
+            selectionEnd = -1
+        )
+        assertEquals("", resolvedDescPlaceholder)
+
+        // Case 5: Real pre-existing user draft must NEVER be wiped (including trailing space)
+        val preservedDraft = com.example.service.KeyboardMacroAccessibilityService.resolveEditableText(
+            rawText = "مرحبا ",
+            hintText = "الرسالة",
+            isShowingHintText = false,
+            contentDescription = null,
+            tooltipText = null,
+            extras = null,
+            selectionStart = 6,
+            selectionEnd = 6
+        )
+        assertEquals("مرحبا ", preservedDraft)
+
+        // Case 6: User manually typed exact word matching hint with active cursor at end (> 0)
+        val userTypedHintWord = com.example.service.KeyboardMacroAccessibilityService.resolveEditableText(
+            rawText = "الرسالة",
+            hintText = "الرسالة",
+            isShowingHintText = false,
+            contentDescription = null,
+            tooltipText = null,
+            extras = null,
+            selectionStart = 7,
+            selectionEnd = 7
+        )
+        assertEquals("الرسالة", userTypedHintWord)
+    }
 }
 
 

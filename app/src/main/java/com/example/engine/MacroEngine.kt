@@ -12,6 +12,7 @@ import com.example.data.model.KeyActionType
 import com.example.data.model.KeyboardCommand
 import com.example.data.model.MacroPlaybackSettings
 import com.example.data.model.MacroRecording
+import com.example.data.model.PlaybackBenchmarkMetrics
 import com.example.data.model.PlaybackStatus
 import com.example.data.model.RecorderStatus
 import com.example.data.model.RepeatMode
@@ -46,7 +47,10 @@ sealed interface EngineUiEvent {
 class MacroEngine(
     private val appContext: Context,
     val repository: MacroRepository,
-    val shortcutManager: ShortcutManager
+    val shortcutManager: ShortcutManager,
+    private val nanoClock: () -> Long = { System.nanoTime() },
+    private val delayProvider: suspend (Long) -> Unit = { ms -> delay(ms) },
+    private val externalCommandExecutor: ((KeyboardCommand, MacroPlaybackSettings) -> Boolean)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -85,6 +89,9 @@ class MacroEngine(
 
     private val _statusText = MutableStateFlow("Ready (Keyboard-Only Mode)")
     val statusText: StateFlow<String> = _statusText.asStateFlow()
+
+    private val _benchmarkMetrics = MutableStateFlow(PlaybackBenchmarkMetrics())
+    val benchmarkMetrics: StateFlow<PlaybackBenchmarkMetrics> = _benchmarkMetrics.asStateFlow()
 
     // In-app capture & playback test pad text
     private val _inAppCaptureText = MutableStateFlow("")
@@ -385,10 +392,12 @@ class MacroEngine(
     fun updateTimingModeLive(mode: TimingMode) {
         updateSettings { cur ->
             if (mode == TimingMode.ORIGINAL_TIMING) {
+                val mult = cur.speedMultiplier()
                 cur.copy(
                     timingMode = TimingMode.ORIGINAL_TIMING,
                     customStepDelayMs = null,
-                    speedSliderPosition = 0.5f
+                    speedMultiplierX = mult,
+                    speedSliderPosition = cur.multiplierToSliderPosition(mult)
                 )
             } else {
                 val ms = (cur.customStepDelayMs ?: cur.sliderPositionToCustomMs(cur.speedSliderPosition)).coerceIn(0L, 60_000L)
@@ -412,12 +421,29 @@ class MacroEngine(
                     customStepDelayMs = snappedMs
                 )
             } else {
+                val snappedMult = cur.sliderPositionToMultiplier(clampedPos)
                 cur.copy(
                     timingMode = TimingMode.ORIGINAL_TIMING,
-                    speedSliderPosition = clampedPos,
+                    speedMultiplierX = snappedMult,
+                    speedSliderPosition = cur.multiplierToSliderPosition(snappedMult),
                     customStepDelayMs = null
                 )
             }
+        }
+    }
+
+    fun updateSpeedMultiplierXLive(multiplierX: Float?) {
+        updateSettings { cur ->
+            val safeMult = (multiplierX ?: 1.0f).coerceIn(
+                MacroPlaybackSettings.MIN_SPEED_MULTIPLIER_X,
+                MacroPlaybackSettings.MAX_SPEED_MULTIPLIER_X
+            )
+            cur.copy(
+                timingMode = TimingMode.ORIGINAL_TIMING,
+                speedMultiplierX = safeMult,
+                speedSliderPosition = cur.multiplierToSliderPosition(safeMult),
+                customStepDelayMs = null
+            )
         }
     }
 
@@ -427,7 +453,8 @@ class MacroEngine(
                 cur.copy(
                     timingMode = TimingMode.ORIGINAL_TIMING,
                     customStepDelayMs = null,
-                    speedSliderPosition = 0.5f
+                    speedMultiplierX = 1.0f,
+                    speedSliderPosition = 0.0f
                 )
             } else {
                 val safeMs = ms.coerceIn(0L, 60_000L)
@@ -690,6 +717,7 @@ class MacroEngine(
         _playbackStatus.value = PlaybackStatus.IDLE
         _currentStepIndex.value = -1
         _currentIteration.value = 0
+        _benchmarkMetrics.value = _benchmarkMetrics.value.copy(isRunning = false)
         _statusText.value = "Playback Stopped"
     }
 
@@ -734,37 +762,36 @@ class MacroEngine(
                 iteration++
                 _currentIteration.value = iteration
 
-                for ((index, cmd) in commands.withIndex()) {
-                    while (_playbackStatus.value == PlaybackStatus.PAUSED) {
-                        delay(40L)
-                    }
-                    if (_playbackStatus.value != PlaybackStatus.PLAYING) return@launch
-
-                    // Read live speed settings on every step so speed changes apply immediately during Play & Repeat!
-                    val stepSettings = _playbackSettings.value
-                    val scaledDelay = stepSettings.computeStepDelayMs(cmd.delayBeforeMs)
-
-                    if (!waitRespectingPauseAndCancel(scaledDelay)) return@launch
-
-                    // If previous Enter/Send just clicked Send in WhatsApp/Telegram, wait briefly
-                    // until the chat composer clears so the next message never merges onto the sent one.
-                    val acc = KeyboardMacroAccessibilityService.instance
-                    if (acc != null && !_isMainActivityForeground.value && cmd.type != KeyActionType.DELAY) {
-                        var waitClearLoops = 0
-                        while (acc.isWaitingForPostSendClear() && waitClearLoops < 15) {
-                            if (_playbackStatus.value != PlaybackStatus.PLAYING) break
-                            delay(15L)
-                            waitClearLoops++
+                val passMetrics = executePlaybackPass(
+                    commands = commands,
+                    iteration = iteration,
+                    readPlaybackStatus = { _playbackStatus.value },
+                    readSettings = { _playbackSettings.value },
+                    nanoClock = nanoClock,
+                    delayProvider = delayProvider,
+                    waitForPostSendClear = {
+                        val acc = KeyboardMacroAccessibilityService.instance
+                        if (acc != null && !_isMainActivityForeground.value) {
+                            var waitClearLoops = 0
+                            while (acc.isWaitingForPostSendClear() && waitClearLoops < 15) {
+                                if (_playbackStatus.value != PlaybackStatus.PLAYING) break
+                                delayProvider(15L)
+                                waitClearLoops++
+                            }
                         }
+                    },
+                    onStepDispatch = { cmd, stepSettings -> dispatchCommand(cmd, stepSettings) },
+                    onProgressUpdate = { stepIdx, cmdLabel, stepSettings, metrics ->
+                        _currentStepIndex.value = stepIdx
+                        _statusText.value = "Playing #$iteration • Step ${stepIdx + 1}/${commands.size}: $cmdLabel (${stepSettings.speedDisplayLabel()})"
+                        _benchmarkMetrics.value = metrics
                     }
-
-                    _currentStepIndex.value = index
-                    _statusText.value = "Playing #$iteration • Step ${index + 1}/${commands.size}: ${cmd.keyLabel} (${stepSettings.speedDisplayLabel()})"
-                    dispatchCommand(cmd, stepSettings)
-                    if (scaledDelay == 0L) {
-                        yield()
-                    }
+                )
+                if (passMetrics == null) {
+                    _benchmarkMetrics.value = _benchmarkMetrics.value.copy(isRunning = false)
+                    return@launch
                 }
+                _benchmarkMetrics.value = passMetrics
 
                 // Delay between repeats if another iteration may follow
                 val afterSettings = _playbackSettings.value
@@ -795,8 +822,20 @@ class MacroEngine(
 
             _playbackStatus.value = PlaybackStatus.IDLE
             _currentStepIndex.value = -1
+            _benchmarkMetrics.value = _benchmarkMetrics.value.copy(isRunning = false)
             val finalSettings = _playbackSettings.value
-            _statusText.value = "Playback finished ($iteration pass${if (iteration > 1) "es" else ""})"
+            val metricsSnapshot = _benchmarkMetrics.value
+            val achievedSummary = if (metricsSnapshot.actualAchievedMultiplierX > 0f && !metricsSnapshot.isCustomDelayMode) {
+                String.format(
+                    java.util.Locale.US,
+                    " • Measured %.1fX (%dms)",
+                    metricsSnapshot.actualAchievedMultiplierX,
+                    metricsSnapshot.actualElapsedMs
+                )
+            } else {
+                ""
+            }
+            _statusText.value = "Playback finished ($iteration pass${if (iteration > 1) "es" else ""}$achievedSummary)"
             if (finalSettings.stopPlaybackWhenFinished) {
                 _uiEvents.tryEmit(EngineUiEvent.ToastMessage("Playback completed (${iteration}x)"))
             }
@@ -806,36 +845,32 @@ class MacroEngine(
         }
     }
 
-    private suspend fun waitRespectingPauseAndCancel(totalMs: Long): Boolean {
-        if (_playbackStatus.value == PlaybackStatus.IDLE) return false
-        while (_playbackStatus.value == PlaybackStatus.PAUSED) {
-            delay(40L)
-        }
-        if (totalMs <= 0L) {
-            return _playbackStatus.value != PlaybackStatus.IDLE
-        }
-        var remaining = totalMs
-        while (remaining > 0L) {
-            if (_playbackStatus.value == PlaybackStatus.IDLE) return false
-            if (_playbackStatus.value == PlaybackStatus.PAUSED) {
-                delay(40L)
-                continue
-            }
-            val chunk = minOf(remaining, 25L)
-            delay(chunk)
-            remaining -= chunk
-        }
-        return _playbackStatus.value != PlaybackStatus.IDLE
+    private suspend fun waitRespectingPauseAndCancel(
+        totalMs: Long,
+        onPausedNanos: (Long) -> Unit = {}
+    ): Boolean {
+        return waitRespectingPauseAndCancel(
+            totalMs = totalMs,
+            readPlaybackStatus = { _playbackStatus.value },
+            nanoClock = nanoClock,
+            delayProvider = delayProvider,
+            onPausedNanos = onPausedNanos
+        )
     }
 
     private fun dispatchCommand(cmd: KeyboardCommand, settings: MacroPlaybackSettings) {
         if (cmd.type == KeyActionType.DELAY) return
 
-        val accService = KeyboardMacroAccessibilityService.instance
-        val injectedExternally = if (accService != null && !_isMainActivityForeground.value) {
-            accService.executeCommand(cmd, settings)
+        val customExecutor = externalCommandExecutor
+        val injectedExternally = if (customExecutor != null && !_isMainActivityForeground.value) {
+            customExecutor(cmd, settings)
         } else {
-            false
+            val accService = KeyboardMacroAccessibilityService.instance
+            if (accService != null && !_isMainActivityForeground.value) {
+                accService.executeCommand(cmd, settings)
+            } else {
+                false
+            }
         }
 
         if (!injectedExternally) {
@@ -974,6 +1009,207 @@ class MacroEngine(
                     openMainWindowFromService()
                 }
             }
+        }
+    }
+
+    companion object {
+        internal suspend fun waitRespectingPauseAndCancel(
+            totalMs: Long,
+            readPlaybackStatus: () -> PlaybackStatus,
+            nanoClock: () -> Long,
+            delayProvider: suspend (Long) -> Unit,
+            onPausedNanos: (Long) -> Unit = {}
+        ): Boolean {
+            if (readPlaybackStatus() == PlaybackStatus.IDLE) return false
+            if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                val pauseStart = nanoClock()
+                while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                    delayProvider(40L)
+                }
+                onPausedNanos((nanoClock() - pauseStart).coerceAtLeast(0L))
+            }
+            if (totalMs <= 0L) {
+                return readPlaybackStatus() != PlaybackStatus.IDLE
+            }
+            var remaining = totalMs
+            while (remaining > 0L) {
+                if (readPlaybackStatus() == PlaybackStatus.IDLE) return false
+                if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                    val pauseStart = nanoClock()
+                    while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                        delayProvider(40L)
+                    }
+                    onPausedNanos((nanoClock() - pauseStart).coerceAtLeast(0L))
+                    continue
+                }
+                val chunk = minOf(remaining, 25L)
+                delayProvider(chunk)
+                remaining -= chunk
+            }
+            if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                val pauseStart = nanoClock()
+                while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                    delayProvider(40L)
+                }
+                onPausedNanos((nanoClock() - pauseStart).coerceAtLeast(0L))
+            }
+            return readPlaybackStatus() == PlaybackStatus.PLAYING
+        }
+
+        internal suspend fun executePlaybackPass(
+            commands: List<KeyboardCommand>,
+            iteration: Int = 1,
+            readPlaybackStatus: () -> PlaybackStatus,
+            readSettings: () -> MacroPlaybackSettings,
+            nanoClock: () -> Long,
+            delayProvider: suspend (Long) -> Unit,
+            waitForPostSendClear: suspend () -> Unit = {},
+            onStepDispatch: (KeyboardCommand, MacroPlaybackSettings) -> Unit,
+            onProgressUpdate: (Int, String, MacroPlaybackSettings, PlaybackBenchmarkMetrics) -> Unit = { _, _, _, _ -> }
+        ): PlaybackBenchmarkMetrics? {
+            if (commands.isEmpty()) return null
+            val initialSettings = readSettings()
+            val passRef1xMs = commands.sumOf { initialSettings.effectiveBaseDelayMs(it.delayBeforeMs) }
+            val initialExpectedTargetMs = kotlin.math.round(
+                commands.sumOf { initialSettings.computeStepDelayDoubleMs(it.delayBeforeMs) }
+            ).toLong()
+
+            onProgressUpdate(
+                0,
+                commands.first().keyLabel,
+                initialSettings,
+                PlaybackBenchmarkMetrics(
+                    requestedMultiplierX = initialSettings.speedMultiplier(),
+                    isCustomDelayMode = initialSettings.timingMode == TimingMode.CUSTOM_SPEED || initialSettings.customStepDelayMs != null,
+                    reference1xDurationMs = passRef1xMs,
+                    expectedTargetDurationMs = initialExpectedTargetMs,
+                    actualElapsedMs = 0L,
+                    actualAchievedMultiplierX = 0f,
+                    completedCommands = 0,
+                    totalCommands = commands.size,
+                    isRunning = true,
+                    lastPassTimestampMs = System.currentTimeMillis()
+                )
+            )
+
+            val passStartNs = nanoClock()
+            var pausedTotalNs = 0L
+            var targetDeadlineNs = 0.0
+            var expectedTargetAccumMs = 0.0
+            var lastUiProgressUpdateNs = 0L
+
+            for ((index, cmd) in commands.withIndex()) {
+                if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                    val pauseStartNs = nanoClock()
+                    while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                        delayProvider(40L)
+                    }
+                    pausedTotalNs += (nanoClock() - pauseStartNs).coerceAtLeast(0L)
+                }
+                if (readPlaybackStatus() != PlaybackStatus.PLAYING) {
+                    return null
+                }
+
+                // Read live settings on every step so speed changes (1X..50X or Custom ms) apply immediately!
+                val stepSettings = readSettings()
+                val stepDelayDoubleMs = stepSettings.computeStepDelayDoubleMs(cmd.delayBeforeMs)
+                expectedTargetAccumMs += stepDelayDoubleMs
+                targetDeadlineNs += stepDelayDoubleMs * 1_000_000.0
+
+                val activeBeforeWaitNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
+                val waitNsNeeded = (targetDeadlineNs - activeBeforeWaitNs.toDouble()).coerceAtLeast(0.0)
+                val waitMsNeeded = kotlin.math.floor(waitNsNeeded / 1_000_000.0).toLong().coerceAtLeast(0L)
+
+                if (waitMsNeeded > 0L) {
+                    val ok = waitRespectingPauseAndCancel(
+                        totalMs = waitMsNeeded,
+                        readPlaybackStatus = readPlaybackStatus,
+                        nanoClock = nanoClock,
+                        delayProvider = delayProvider
+                    ) { pausedDeltaNs ->
+                        pausedTotalNs += pausedDeltaNs
+                    }
+                    if (!ok) return null
+                }
+
+                if (cmd.type != KeyActionType.DELAY) {
+                    waitForPostSendClear()
+                }
+                if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                    val pauseStartNs = nanoClock()
+                    while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
+                        delayProvider(40L)
+                    }
+                    pausedTotalNs += (nanoClock() - pauseStartNs).coerceAtLeast(0L)
+                }
+                if (readPlaybackStatus() != PlaybackStatus.PLAYING) return null
+
+                onStepDispatch(cmd, stepSettings)
+
+                val postDispatchActiveNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
+                // Rebase deadline clock only if actual execution slipped >50ms behind schedule
+                if (postDispatchActiveNs.toDouble() - targetDeadlineNs > 50_000_000.0) {
+                    targetDeadlineNs = postDispatchActiveNs.toDouble()
+                }
+
+                val shouldRefreshUi = waitMsNeeded >= 10L ||
+                    index == 0 ||
+                    index == commands.lastIndex ||
+                    (postDispatchActiveNs - lastUiProgressUpdateNs) >= 40_000_000L
+
+                if (shouldRefreshUi) {
+                    lastUiProgressUpdateNs = postDispatchActiveNs
+                    val activeElapsedMs = (postDispatchActiveNs / 1_000_000L).coerceAtLeast(0L)
+                    val partialRef1xMs = commands.take(index + 1).sumOf { stepSettings.effectiveBaseDelayMs(it.delayBeforeMs) }
+                    val liveMeasuredX = if (activeElapsedMs > 0L && partialRef1xMs > 0L) {
+                        (partialRef1xMs.toDouble() / activeElapsedMs.toDouble()).toFloat()
+                    } else {
+                        0f
+                    }
+                    onProgressUpdate(
+                        index,
+                        cmd.keyLabel,
+                        stepSettings,
+                        PlaybackBenchmarkMetrics(
+                            requestedMultiplierX = stepSettings.speedMultiplier(),
+                            isCustomDelayMode = stepSettings.timingMode == TimingMode.CUSTOM_SPEED || stepSettings.customStepDelayMs != null,
+                            reference1xDurationMs = passRef1xMs,
+                            expectedTargetDurationMs = kotlin.math.round(expectedTargetAccumMs).toLong(),
+                            actualElapsedMs = activeElapsedMs,
+                            actualAchievedMultiplierX = liveMeasuredX,
+                            completedCommands = index + 1,
+                            totalCommands = commands.size,
+                            isRunning = index < commands.lastIndex,
+                            lastPassTimestampMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+
+                if (waitMsNeeded == 0L) {
+                    yield()
+                }
+            }
+
+            val passEndActiveNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
+            val finalActualMs = (passEndActiveNs / 1_000_000L).coerceAtLeast(0L)
+            val endSettings = readSettings()
+            val finalAchievedX = if (passRef1xMs > 0L && passEndActiveNs > 0L) {
+                (passRef1xMs.toDouble() * 1_000_000.0 / passEndActiveNs.toDouble()).toFloat()
+            } else {
+                0f
+            }
+            return PlaybackBenchmarkMetrics(
+                requestedMultiplierX = endSettings.speedMultiplier(),
+                isCustomDelayMode = endSettings.timingMode == TimingMode.CUSTOM_SPEED || endSettings.customStepDelayMs != null,
+                reference1xDurationMs = passRef1xMs,
+                expectedTargetDurationMs = kotlin.math.round(expectedTargetAccumMs).toLong(),
+                actualElapsedMs = finalActualMs,
+                actualAchievedMultiplierX = finalAchievedX,
+                completedCommands = commands.size,
+                totalCommands = commands.size,
+                isRunning = false,
+                lastPassTimestampMs = System.currentTimeMillis()
+            )
         }
     }
 }

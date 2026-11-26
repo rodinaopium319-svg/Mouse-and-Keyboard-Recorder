@@ -127,22 +127,33 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
         if (directFocus != null && directFocus.packageName?.toString() != packageName && directFocus.isEditable) {
             return directFocus
         }
+        var fallbackWindowFocus: AccessibilityNodeInfo? = null
         for (window in windows) {
             val root = window.root ?: continue
             if (root.packageName?.toString() == packageName) continue
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (focused != null && focused.packageName?.toString() != packageName) {
-                return focused
+                if (focused.isEditable) return focused
+                if (fallbackWindowFocus == null) fallbackWindowFocus = focused
             }
         }
-        return directFocus?.takeIf { it.packageName?.toString() != packageName }
+        return directFocus?.takeIf { it.packageName?.toString() != packageName } ?: fallbackWindowFocus
     }
 
     private fun extractEditableText(node: AccessibilityNodeInfo): String {
-        val raw = node.text?.toString() ?: ""
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() else null
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText else null
         val showingHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.isShowingHintText else false
-        return if (showingHint || (hint != null && raw == hint)) "" else raw
+        val tooltip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.tooltipText else null
+        return resolveEditableText(
+            rawText = node.text,
+            hintText = hint,
+            isShowingHintText = showingHint,
+            contentDescription = node.contentDescription,
+            tooltipText = tooltip,
+            extras = node.extras,
+            selectionStart = node.textSelectionStart,
+            selectionEnd = node.textSelectionEnd
+        )
     }
 
     private fun insertTextIntoNode(node: AccessibilityNodeInfo, text: String): Boolean {
@@ -434,10 +445,97 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val COMPAT_BOOLEAN_PROPERTY_KEY =
+            "androidx.view.accessibility.AccessibilityNodeInfoCompat.BOOLEAN_PROPERTY_KEY"
+        private const val COMPAT_HINT_TEXT_KEY =
+            "androidx.view.accessibility.AccessibilityNodeInfoCompat.HINT_TEXT_KEY"
+        private const val CORE_COMPAT_HINT_TEXT_KEY =
+            "androidx.core.view.accessibility.AccessibilityNodeInfoCompat.HINT_TEXT_KEY"
+        private const val COMPAT_TOOLTIP_TEXT_KEY =
+            "androidx.view.accessibility.AccessibilityNodeInfoCompat.TOOLTIP_TEXT_KEY"
+        private const val COMPAT_BOOLEAN_IS_SHOWING_HINT = 0x04000000
+
         @Volatile
         var instance: KeyboardMacroAccessibilityService? = null
             private set
 
         fun isRunning(): Boolean = instance != null
+
+        internal fun normalizeForHintComparison(text: CharSequence?): String {
+            if (text.isNullOrEmpty()) return ""
+            val sb = StringBuilder(text.length)
+            var lastWasSpace = true
+            for (i in text.indices) {
+                val ch = text[i]
+                if (Character.getType(ch) == Character.FORMAT.toInt()) continue
+                if (ch == '\u2026') {
+                    sb.append("...")
+                    lastWasSpace = false
+                    continue
+                }
+                if (ch.isWhitespace()) {
+                    if (!lastWasSpace) {
+                        sb.append(' ')
+                        lastWasSpace = true
+                    }
+                } else {
+                    sb.append(ch)
+                    lastWasSpace = false
+                }
+            }
+            return sb.toString().trim()
+        }
+
+        internal fun resolveEditableText(
+            rawText: CharSequence?,
+            hintText: CharSequence?,
+            isShowingHintText: Boolean,
+            contentDescription: CharSequence?,
+            tooltipText: CharSequence?,
+            extras: Bundle?,
+            selectionStart: Int,
+            selectionEnd: Int
+        ): String {
+            if (isShowingHintText) return ""
+            val compatBoolProps = extras?.getInt(COMPAT_BOOLEAN_PROPERTY_KEY, 0) ?: 0
+            if ((compatBoolProps and COMPAT_BOOLEAN_IS_SHOWING_HINT) != 0) return ""
+
+            val raw = rawText?.toString() ?: ""
+            if (raw.isEmpty()) return ""
+
+            val noCursorAfterText = selectionStart <= 0 && selectionEnd <= 0
+            val rawNorm = normalizeForHintComparison(raw)
+            if (rawNorm.isEmpty()) {
+                return if (noCursorAfterText) "" else raw
+            }
+
+            if (noCursorAfterText) {
+                val explicitHints = listOfNotNull(
+                    hintText,
+                    extras?.getCharSequence(COMPAT_HINT_TEXT_KEY),
+                    extras?.getCharSequence(CORE_COMPAT_HINT_TEXT_KEY)
+                )
+                for (candidate in explicitHints) {
+                    val hintNorm = normalizeForHintComparison(candidate)
+                    if (hintNorm.isNotEmpty() && rawNorm == hintNorm) {
+                        return ""
+                    }
+                }
+
+                val secondaryPlaceholders = listOfNotNull(
+                    contentDescription,
+                    tooltipText,
+                    extras?.getCharSequence(COMPAT_TOOLTIP_TEXT_KEY)
+                )
+                for (candidate in secondaryPlaceholders) {
+                    val candNorm = normalizeForHintComparison(candidate)
+                    if (candNorm.isNotEmpty() && rawNorm == candNorm) {
+                        return ""
+                    }
+                }
+            }
+
+            return raw
+        }
     }
 }

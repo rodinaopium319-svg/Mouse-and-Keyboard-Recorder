@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.FloatingMode
 import com.example.data.model.MacroRecording
+import com.example.data.model.PlaybackBenchmarkMetrics
 import com.example.data.model.PlaybackStatus
 import com.example.data.model.RecorderStatus
 import com.example.engine.EngineUiEvent
@@ -168,6 +169,7 @@ class MainActivity : ComponentActivity() {
                 val recorderStatus by engine.recorderStatus.collectAsStateWithLifecycle()
                 val playbackStatus by engine.playbackStatus.collectAsStateWithLifecycle()
                 val statusText by engine.statusText.collectAsStateWithLifecycle()
+                val benchmarkMetrics by engine.benchmarkMetrics.collectAsStateWithLifecycle()
                 val shortcuts by engine.shortcutManager.bindings.collectAsStateWithLifecycle()
                 val connectedKeyboards by engine.shortcutManager.inputMonitor.connectedKeyboards.collectAsStateWithLifecycle()
                 val accessibilityConnected by engine.accessibilityConnected.collectAsStateWithLifecycle()
@@ -205,6 +207,7 @@ class MainActivity : ComponentActivity() {
                             recorderStatus = recorderStatus,
                             playbackStatus = playbackStatus,
                             statusText = statusText,
+                            benchmarkMetrics = benchmarkMetrics,
                             shortcuts = shortcuts,
                             connectedKeyboards = connectedKeyboards,
                             accessibilityConnected = accessibilityConnected,
@@ -274,6 +277,7 @@ class MainActivity : ComponentActivity() {
                             onUpdateSettings = { transform -> engine.updateSettings(transform) },
                             onUpdateTimingMode = { mode -> engine.updateTimingModeLive(mode) },
                             onUpdateSpeedSlider = { pos -> engine.updateSpeedSliderLive(pos) },
+                            onUpdateSpeedMultiplierX = { mult -> engine.updateSpeedMultiplierXLive(mult) },
                             onUpdateCustomSpeedMs = { ms -> engine.updateCustomSpeedMsLive(ms) },
                             onUpdateSpeedRange = { minMs, maxMs, stepMs ->
                                 engine.updateSpeedRangeLive(minMs, maxMs, stepMs)

@@ -87,6 +87,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.model.FloatingMode
 import com.example.data.model.MacroPlaybackSettings
+import com.example.data.model.PlaybackBenchmarkMetrics
 import com.example.data.model.PlaybackStatus
 import com.example.data.model.RecorderStatus
 import com.example.data.model.TimingMode
@@ -351,6 +352,7 @@ private fun FloatingOverlayContent(
     val activeRecording by engine.activeRecording.collectAsStateWithLifecycle()
     val settings by engine.playbackSettings.collectAsStateWithLifecycle()
     val statusText by engine.statusText.collectAsStateWithLifecycle()
+    val benchmarkMetrics by engine.benchmarkMetrics.collectAsStateWithLifecycle()
     val captureText by engine.inAppCaptureText.collectAsStateWithLifecycle()
 
     if (floatingMode == FloatingMode.MINI) {
@@ -387,6 +389,7 @@ private fun FloatingOverlayContent(
             playbackStatus = playbackStatus,
             statusText = statusText,
             settings = settings,
+            benchmarkMetrics = benchmarkMetrics,
             captureText = captureText,
             onCaptureTextChange = { engine.updateInAppCaptureText(it) },
             onDragBy = onDragBy,
@@ -415,6 +418,7 @@ private fun FloatingOverlayContent(
             },
             onRepeat = { engine.startRepeat() },
             onSpeedChange = { engine.updateSpeedSliderLive(it) },
+            onSpeedMultiplierXSelected = { engine.updateSpeedMultiplierXLive(it) },
             onTimingModeChange = { engine.updateTimingModeLive(it) },
             onCustomMsSelected = { engine.updateCustomSpeedMsLive(it) }
         )
@@ -566,6 +570,7 @@ private fun ExpandedFloatingWindow(
     playbackStatus: PlaybackStatus,
     statusText: String,
     settings: MacroPlaybackSettings,
+    benchmarkMetrics: PlaybackBenchmarkMetrics,
     captureText: String,
     onCaptureTextChange: (String) -> Unit,
     onDragBy: (Float, Float) -> Unit,
@@ -579,6 +584,7 @@ private fun ExpandedFloatingWindow(
     onPlay: () -> Unit,
     onRepeat: () -> Unit,
     onSpeedChange: (Float) -> Unit,
+    onSpeedMultiplierXSelected: (Float) -> Unit,
     onTimingModeChange: (TimingMode) -> Unit,
     onCustomMsSelected: (Long?) -> Unit
 ) {
@@ -781,7 +787,7 @@ private fun ExpandedFloatingWindow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             WindowsButton(
-                                text = "Original",
+                                text = "1X–50X",
                                 onClick = { onTimingModeChange(TimingMode.ORIGINAL_TIMING) },
                                 isPrimary = !isCustom,
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
@@ -796,12 +802,12 @@ private fun ExpandedFloatingWindow(
                             )
                         }
                         WindowsTrackBar(
-                            value = settings.speedSliderPosition,
+                            value = settings.effectiveSliderPosition(),
                             onValueChange = onSpeedChange,
-                            leftLabel = if (isCustom) "${normMin}ms" else "Slow",
-                            centerLabel = if (isCustom) "${midMs}ms" else "Normal",
-                            rightLabel = if (isCustom) "${normMax}ms" else "Fast",
-                            tickCount = if (isCustom) stepTicks else 10
+                            leftLabel = if (isCustom) "${normMin}ms" else "1X",
+                            centerLabel = if (isCustom) "${midMs}ms" else "25X",
+                            rightLabel = if (isCustom) "${normMax}ms" else "50X",
+                            tickCount = if (isCustom) stepTicks else 24
                         )
                         Row(
                             modifier = Modifier
@@ -809,20 +815,47 @@ private fun ExpandedFloatingWindow(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            listOf(0L, 5L, 10L, 20L, 50L).forEach { msPreset ->
+                            if (!isCustom) {
+                                MacroPlaybackSettings.SPEED_MULTIPLIER_PRESETS_X.forEach { presetX ->
+                                    WindowsButton(
+                                        text = "${presetX.toInt()}X",
+                                        onClick = { onSpeedMultiplierXSelected(presetX) },
+                                        isPrimary = kotlin.math.abs(settings.speedMultiplier() - presetX) < 0.05f,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(24.dp)
+                                    )
+                                }
+                            } else {
+                                listOf(0L, 5L, 10L, 20L, 50L).forEach { msPreset ->
+                                    WindowsButton(
+                                        text = "${msPreset}ms",
+                                        onClick = { onCustomMsSelected(msPreset) },
+                                        isPrimary = isCustom && settings.effectiveCustomDelayMs() == msPreset,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(24.dp)
+                                    )
+                                }
                                 WindowsButton(
-                                    text = "${msPreset}ms",
-                                    onClick = { onCustomMsSelected(msPreset) },
-                                    isPrimary = isCustom && settings.effectiveCustomDelayMs() == msPreset,
+                                    text = "1X Ref",
+                                    onClick = { onCustomMsSelected(null) },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                     modifier = Modifier.height(24.dp)
                                 )
                             }
-                            WindowsButton(
-                                text = "Auto",
-                                onClick = { onCustomMsSelected(null) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                modifier = Modifier.height(24.dp)
+                        }
+                        if (!isCustom && (benchmarkMetrics.isRunning || benchmarkMetrics.lastPassTimestampMs > 0L)) {
+                            val reqLbl = settings.formatMultiplierLabel(benchmarkMetrics.requestedMultiplierX)
+                            val measLbl = if (benchmarkMetrics.actualAchievedMultiplierX > 0f) {
+                                String.format(java.util.Locale.US, "%.2fX", benchmarkMetrics.actualAchievedMultiplierX)
+                            } else {
+                                "—"
+                            }
+                            Text(
+                                text = "Req $reqLbl • Measured $measLbl (${benchmarkMetrics.actualElapsedMs}ms / Ref ${benchmarkMetrics.reference1xDurationMs}ms)",
+                                fontSize = 10.sp,
+                                color = WinPalette.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
