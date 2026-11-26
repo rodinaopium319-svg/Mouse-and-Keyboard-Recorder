@@ -28,6 +28,7 @@ import com.example.data.model.PlaybackStatus
 import com.example.data.model.RecorderStatus
 import com.example.engine.EngineUiEvent
 import com.example.engine.ImportFileOutcome
+import com.example.ui.localizedRsmkErrorOrHint
 import com.example.ui.screens.MainRecorderScreen
 import com.example.ui.screens.OptionsDialog
 import com.example.ui.screens.RecordingEditorScreen
@@ -75,18 +76,22 @@ class MainActivity : ComponentActivity() {
         val rawFileName = resolveFileName(uri)
         val readResult = runCatching {
             contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("File provider returned an empty stream.")
+                ?: error(getString(R.string.err_empty_stream))
         }
         val bytes = readResult.getOrElse { err ->
             Toast.makeText(
                 this,
-                "Unable to read selected file '$rawFileName': ${err.message ?: "permission denied"}",
+                getString(
+                    R.string.toast_file_read_error,
+                    rawFileName,
+                    err.message ?: getString(R.string.err_permission_denied)
+                ),
                 Toast.LENGTH_LONG
             ).show()
             return@registerForActivityResult
         }
         if (bytes.isEmpty()) {
-            Toast.makeText(this, "Selected file '$rawFileName' is empty (0 bytes).", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.toast_file_empty, rawFileName), Toast.LENGTH_LONG).show()
             return@registerForActivityResult
         }
         val effectiveName = normalizeFileNameForBytes(rawFileName, bytes)
@@ -95,7 +100,7 @@ class MainActivity : ComponentActivity() {
             is ImportFileOutcome.AndroidRecordingImported -> {
                 Toast.makeText(
                     this,
-                    "Imported '${outcome.recording.name}' (${outcome.recording.commands.size} keys)",
+                    getString(R.string.toast_imported_android, outcome.recording.name, outcome.recording.commands.size),
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -103,7 +108,12 @@ class MainActivity : ComponentActivity() {
                 importedWindowsResultState.value = outcome
                 Toast.makeText(
                     this,
-                    "Imported Windows .rsmk v${outcome.report.formatVersion} '${outcome.recording.name}' (${outcome.report.convertedCommandCount} keys)",
+                    getString(
+                        R.string.toast_imported_windows,
+                        outcome.report.formatVersion,
+                        outcome.recording.name,
+                        outcome.report.convertedCommandCount
+                    ),
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -112,7 +122,7 @@ class MainActivity : ComponentActivity() {
                 showWindowsCompatDialogState.value = true
             }
             is ImportFileOutcome.UnrecognizedFormat -> {
-                Toast.makeText(this, outcome.reason, Toast.LENGTH_LONG).show()
+                Toast.makeText(this, localizedRsmkErrorOrHint(this, outcome.reason), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -124,9 +134,9 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val json = MacroRecorderApplication.engine.exportActiveRecordingJson()
             contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
-            Toast.makeText(this, "Recording exported (.rsmk JSON)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_exported_json), Toast.LENGTH_SHORT).show()
         }.onFailure {
-            Toast.makeText(this, "Export failed: ${it.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_export_failed, it.message ?: ""), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -142,11 +152,11 @@ class MainActivity : ComponentActivity() {
             contentResolver.openOutputStream(uri)?.use { it.write(res.bytes) }
             Toast.makeText(
                 this,
-                "Exported Windows .rsmk v$targetVersion (${res.exportedCommandCount} keys, ${res.bytes.size} bytes)",
+                getString(R.string.toast_exported_binary, targetVersion, res.exportedCommandCount, res.bytes.size),
                 Toast.LENGTH_LONG
             ).show()
         }.onFailure {
-            Toast.makeText(this, "Binary export failed: ${it.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_binary_export_failed, it.message ?: ""), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -481,7 +491,7 @@ class MainActivity : ComponentActivity() {
     private fun openOverlayPermissionSettings() {
         Toast.makeText(
             this,
-            "Please allow 'Display over other apps' for Floating Window",
+            getString(R.string.toast_allow_overlay_perm),
             Toast.LENGTH_LONG
         ).show()
         val intent = Intent(
@@ -494,7 +504,7 @@ class MainActivity : ComponentActivity() {
     private fun openAccessibilitySettings() {
         Toast.makeText(
             this,
-            "Enable 'Mouse and Keyboard Recorder Service' in Accessibility",
+            getString(R.string.toast_enable_accessibility_perm),
             Toast.LENGTH_LONG
         ).show()
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -503,7 +513,7 @@ class MainActivity : ComponentActivity() {
     private fun openImeSettings() {
         Toast.makeText(
             this,
-            "Enable 'Macro Fast IME (AR/EN)' then select it as your active keyboard for maximum playback speed",
+            getString(R.string.toast_enable_ime_perm),
             Toast.LENGTH_LONG
         ).show()
         startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.R
 import com.example.data.model.KeyShortcutBinding
 import com.example.data.model.KeyboardCommand
 import com.example.data.model.MacroPlaybackSettings
@@ -61,7 +62,7 @@ class MacroRepository(
     }
 
     suspend fun renameRecording(id: String, newName: String, directoryLabel: String) {
-        val safeName = newName.trim().ifEmpty { "Untitled Recording" }
+        val safeName = newName.trim().ifEmpty { context.getString(R.string.untitled_recording) }
         val newPath = "$directoryLabel/$safeName.rsmk"
         macroDao.renameMacro(id, safeName, newPath, System.currentTimeMillis())
     }

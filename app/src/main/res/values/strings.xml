@@ -1,4 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- App Identity & System Services (Existing Keys Preserved) -->
     <string name="app_name">Mouse and Keyboard Recorder</string>
     <string name="accessibility_service_label">Mouse and Keyboard Recorder Service</string>
     <string name="accessibility_service_description">Enables keyboard macro playback into focused text fields and detects user-configured external USB OTG / Bluetooth keyboard hotkeys across apps. Does not capture passwords or sensitive fields.</string>
@@ -8,4 +10,505 @@
     <string name="fast_ime_label">Macro Fast IME (AR/EN)</string>
     <string name="fast_ime_subtype_ar">Arabic (Macro Fast IME)</string>
     <string name="fast_ime_subtype_en">English US (Macro Fast IME)</string>
+
+    <!-- Common Actions & Units -->
+    <string name="action_ok">OK</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
+    <string name="action_apply">Apply</string>
+    <string name="action_add">Add</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_enable">Enable</string>
+    <string name="action_reassign">Reassign</string>
+    <string name="action_none">None</string>
+    <string name="unit_hour">hour</string>
+    <string name="unit_minute">minute</string>
+    <string name="unit_second">second</string>
+    <string name="unit_times">times</string>
+    <string name="unit_time_suffix">time</string>
+    <string name="untitled_recording">Untitled Recording</string>
+    <string name="recording_name_prefix">Recording_%1$d</string>
+    <string name="sample_greeting_name">Quick Greeting Macro</string>
+    <string name="sample_arabic_name">Arabic Reply Template</string>
+
+    <!-- Main Screen Menus -->
+    <string name="menu_file">File</string>
+    <string name="menu_file_new">New Recording</string>
+    <string name="menu_file_save">Save Recording</string>
+    <string name="menu_file_rename">Rename Selected...</string>
+    <string name="menu_file_delete">Delete Selected</string>
+    <string name="menu_file_import">Import Recording (.rsmk / .zip / Base64 / .hex / .json)...</string>
+    <string name="menu_file_import_windows">Import Windows Recording (.rsmk / .zip / .txt)...</string>
+    <string name="menu_file_export_android">Export Android Recording (.rsmk / .json)...</string>
+    <string name="menu_file_export_win_v2">Export Windows Binary (.rsmk v2)...</string>
+    <string name="menu_file_export_win_v1">Export Windows Binary (.rsmk v1)...</string>
+    <string name="menu_file_exit">Exit</string>
+
+    <string name="menu_edit">Edit</string>
+    <string name="menu_edit_open_editor">Open Recording Editor</string>
+    <string name="menu_edit_toggle_pad">Toggle Keyboard Capture Pad</string>
+    <string name="menu_edit_clear_pads">Clear Capture &amp; Preview Pads</string>
+
+    <string name="menu_tools">Tools</string>
+    <string name="menu_tools_options">Options...</string>
+    <string name="menu_tools_shortcuts">Keyboard Shortcuts Settings (OTG)...</string>
+    <string name="menu_tools_open_floating">Open Floating Window</string>
+    <string name="menu_tools_switch_mini">Switch to Mini Mode</string>
+
+    <string name="menu_help">Help</string>
+    <string name="menu_help_guide">Android Keyboard Permissions &amp; Limits...</string>
+    <string name="menu_help_accessibility">Enable Accessibility Service</string>
+    <string name="menu_help_overlay">Grant Overlay Permission</string>
+    <string name="badge_otg_count">OTG (%1$d)</string>
+
+    <!-- Permission Banner -->
+    <string name="banner_enable_accessibility">Enable Accessibility for cross-app typing &amp; OTG hotkeys.</string>
+    <string name="banner_allow_overlay">Allow Overlay for Floating Window.</string>
+    <string name="btn_accessibility">Accessibility</string>
+    <string name="btn_overlay">Overlay</string>
+
+    <!-- Repeat & Transport Controls -->
+    <string name="repeat_once">Repeat once</string>
+    <string name="repeat_count_prefix">Repeat</string>
+    <string name="repeat_for_prefix">Repeat for</string>
+    <string name="repeat_continuous">Repeat continuously (until Stop)</string>
+    <string name="opt_optimize_speed">Optimize repeating speed</string>
+    <string name="opt_stop_when_finished">Stop playback when repeating finished</string>
+    <string name="opt_no_activate_window">Do not activate this window when repeating stopped</string>
+
+    <string name="btn_record_hotkey">Record (%1$s)</string>
+    <string name="btn_stop_rec_short">Stop Rec</string>
+    <string name="btn_stop_recording">Stop Recording</string>
+    <string name="btn_resume_rec_short">Resume Rec</string>
+    <string name="btn_resume_recording">Resume Recording</string>
+    <string name="btn_repeat_hotkey">Repeat (%1$s)</string>
+    <string name="btn_stop_playback">Stop Playback</string>
+    <string name="btn_play">Play</string>
+    <string name="btn_pause">Pause</string>
+    <string name="btn_resume">Resume</string>
+    <string name="btn_pause_rec">Pause Rec</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_float_short">Float</string>
+    <string name="btn_floating">Floating</string>
+    <string name="btn_mini_short">Mini</string>
+    <string name="btn_mini_mode">Mini Mode</string>
+    <string name="btn_shortcuts">Shortcuts</string>
+    <string name="btn_record">Record</string>
+    <string name="btn_repeat">Repeat</string>
+
+    <!-- Delay Between Repeats -->
+    <string name="group_delay_between_repeats">Delay time between two repeat</string>
+    <string name="chk_delay_between_repeats">Set delay time between two repeat</string>
+    <string name="chk_random_delay">Delay a random time (delay 0 to the above time)</string>
+
+    <!-- Speed Settings & Telemetry -->
+    <string name="group_repeat_speed">Repeat Speed Setting</string>
+    <string name="radio_multiplier_mode">Multiplier (1X – 50X)</string>
+    <string name="radio_custom_speed_mode">Custom Speed (ms)</string>
+    <string name="trackbar_1x_tasker">1X (Tasker)</string>
+    <string name="trackbar_slow">Slow</string>
+    <string name="trackbar_normal">Normal</string>
+    <string name="trackbar_fast">Fast</string>
+    <string name="label_requested_value">Requested: %1$s</string>
+    <string name="label_speed_x_range">Speed X (1-50):</string>
+    <string name="hint_1_to_50">1-50</string>
+    <string name="label_presets">Presets:</string>
+    <string name="label_active_value">Active: %1$s</string>
+    <string name="label_custom_ms">Custom ms:</string>
+    <string name="hint_custom_ms">ms (e.g. 56)</string>
+    <string name="label_range_start">Range Start:</string>
+    <string name="label_range_end">End:</string>
+    <string name="label_range_step">Step:</string>
+    <string name="note_zero_ms_max_speed">0ms skips software wait completely and dispatches character-by-character at max Android IPC speed.</string>
+
+    <string name="speed_display_max_os">0ms (Max OS Speed)</string>
+    <string name="speed_display_per_grapheme">%1$dms / grapheme</string>
+    <string name="speed_display_1x_ref">1X (Tasker Ref Speed)</string>
+    <string name="speed_display_multiplier">%1$s Speed</string>
+
+    <string name="telemetry_run_play_to_measure">— (Run Play to measure)</string>
+    <string name="telemetry_measured_value">Measured: %1$s</string>
+    <string name="telemetry_measured_per_grapheme">%1$s ms/grapheme</string>
+    <string name="telemetry_measured_x_format">%1$sX (%2$sms/key)</string>
+    <string name="telemetry_duration_summary">Actual: %1$dms | Target: %2$dms | 1X Ref: %3$dms (%4$d/%5$d keys)</string>
+    <string name="telemetry_path_summary">Path: %1$s • Graphemes: %2$d • Sent: %3$d • IME IPCs: %4$d | Acc IPCs: %5$d</string>
+
+    <string name="ime_banner_active">Headless Fast IME: ACTIVE (Zero-UI 1-by-1 keystrokes)</string>
+    <string name="ime_banner_enabled">Headless Fast IME: Enabled (Switch keyboard for max 1-by-1 speed)</string>
+    <string name="ime_banner_disabled">Optional: Enable Headless Fast IME for max 1-by-1 speed</string>
+    <string name="btn_switch_ime">Switch IME</string>
+    <string name="btn_enable_ime">Enable IME</string>
+
+    <!-- Capture Pad & Recordings Table -->
+    <string name="btn_hide_keyboard_pad">Hide Keyboard Pad</string>
+    <string name="btn_show_keyboard_pad">Keyboard Capture &amp; Test Pad</string>
+    <string name="btn_edit_commands_count">Edit Commands (%1$d)</string>
+    <string name="btn_options">Options</string>
+
+    <string name="group_capture_pad">Keyboard Recording &amp; Live Playback Pad (Arabic / English / Symbols)</string>
+    <string name="capture_pad_hint_recording">Type below using soft keyboard or external OTG/Bluetooth keyboard to record keystrokes &amp; timings:</string>
+    <string name="capture_pad_hint_idle">Press Record to capture typing below, or press Play/Repeat to test output:</string>
+    <string name="capture_pad_placeholder">Type English, العربية, numbers, or symbols here...</string>
+    <string name="label_live_playback_output">Live Playback Output:</string>
+
+    <string name="btn_new">New</string>
+    <string name="btn_rename">Rename</string>
+    <string name="btn_import">Import</string>
+    <string name="btn_export">Export</string>
+    <string name="col_record_name">Record Name</string>
+    <string name="col_record_location">Record Location</string>
+    <string name="empty_recordings_msg">No recordings yet. Tap Record or New.</string>
+
+    <!-- Status Bar -->
+    <string name="status_ime_active">IME: ACTIVE</string>
+    <string name="status_ime_ready">IME: READY</string>
+    <string name="status_ime_off">IME: OFF</string>
+    <string name="status_service_on">Service: ON</string>
+    <string name="status_service_off">Service: OFF</string>
+
+    <!-- Window Caption Descriptions & Numeric Controls -->
+    <string name="cd_minimize_to_mini">Minimize to Mini Mode</string>
+    <string name="cd_open_floating_window">Open Floating Window</string>
+    <string name="cd_close_window">Close Window</string>
+    <string name="cd_increment">Increment</string>
+    <string name="cd_decrement">Decrement</string>
+
+    <!-- Floating Overlay Window -->
+    <string name="cd_restore_floating_window">Restore Floating Window</string>
+    <string name="cd_restore_window">Restore Window</string>
+    <string name="cd_open_full_ui">Open Full UI</string>
+    <string name="cd_minimize_to_dot">Minimize to Dot</string>
+    <string name="cd_open_full_window">Open Full Window</string>
+    <string name="cd_close_floating">Close Floating</string>
+    <string name="cd_resize_floating">Resize Floating Window</string>
+    <string name="overlay_macro_summary">%1$s (%2$d keys)</string>
+    <string name="overlay_speed_mode">Speed Mode</string>
+    <string name="overlay_custom_ms_btn">Custom ms</string>
+    <string name="overlay_delay_ms_label">Delay (ms):</string>
+    <string name="overlay_telemetry_line">Req %1$s • Meas %2$s [%3$s] • Gr:%4$d IME:%5$d Acc:%6$d (%7$dms)</string>
+    <string name="overlay_telemetry_ms_g">%1$sms/g</string>
+    <string name="overlay_telemetry_x_k">%1$sX (%2$sms/k)</string>
+    <string name="overlay_capture_active">IME Capture Active (Tap Unfocus to type in app)</string>
+    <string name="overlay_capture_inactive">Tap Enable Input to type here</string>
+    <string name="overlay_btn_unfocus">Unfocus</string>
+    <string name="overlay_btn_enable_input">Enable Input</string>
+
+    <!-- Options Dialog -->
+    <string name="options_title">Options</string>
+    <string name="cd_close_options">Close Options</string>
+    <string name="group_record_directory">Record Directory</string>
+    <string name="group_hotkey_setting">Hotkey Setting</string>
+    <string name="hotkey_start_recording">Start Recording:</string>
+    <string name="hotkey_stop_recording">Stop Recording:</string>
+    <string name="hotkey_start_repeating">Start Repeating:</string>
+    <string name="hotkey_stop_repeating">Stop Repeating:</string>
+    <string name="hotkey_pause_repeating">Pause Repeating:</string>
+    <string name="btn_configure_all_shortcuts">Configure All 12 Shortcuts &amp; OTG Tester...</string>
+    <string name="group_whatsapp_enter_layout">WhatsApp Enter &amp; .rsmk Layout</string>
+    <string name="label_enter_key_behavior">Enter key in WhatsApp / Telegram:</string>
+    <string name="label_windows_rsmk_layout">Windows .rsmk physical VK layout:</string>
+    <string name="enter_behavior_send">Send Message (Shift+Enter = Newline)</string>
+    <string name="enter_behavior_newline">Insert Newline (Ctrl+Enter = Send)</string>
+    <string name="layout_auto_detect">Auto Detect (AR / EN)</string>
+    <string name="layout_arabic_101">Arabic (101) — العربية</string>
+    <string name="layout_english_us">English (US)</string>
+    <string name="group_general">General</string>
+    <string name="chk_do_not_stop_manual">Do not stop repeating on manual keyboard input</string>
+    <string name="chk_do_not_show_progress">Do not show progress window when repeating</string>
+    <string name="label_pre_start_delay">Pre-start delay (ms):</string>
+
+    <!-- Recording Editor Screen -->
+    <string name="editor_title_format">Recording Editor — %1$s</string>
+    <string name="editor_subtitle_format">%1$d keyboard events • Total %2$d ms</string>
+    <string name="editor_add_command">+ Add Command</string>
+    <string name="editor_select_all">Select All</string>
+    <string name="editor_deselect_all">Deselect All</string>
+    <string name="editor_copy_selected">Copy Selected (%1$d)</string>
+    <string name="editor_set_delay">Set Delay (%1$d)</string>
+    <string name="editor_delete_selected">Delete (%1$d)</string>
+    <string name="editor_col_sel">Sel</string>
+    <string name="editor_col_key_text">Key / Text</string>
+    <string name="editor_col_delay">Delay</string>
+    <string name="editor_col_actions">Actions</string>
+    <string name="editor_empty_msg">No commands in this recording. Tap \'+ Add Command\' or Record keys.</string>
+    <string name="editor_row_type">Type: \"%1$s\"</string>
+    <string name="editor_row_key">Key: %1$s</string>
+    <string name="editor_row_shortcut">Shortcut: %1$s</string>
+    <string name="editor_row_wait_delay">Wait Delay</string>
+    <string name="editor_row_timestamp">At %1$d ms • %2$s</string>
+    <string name="editor_row_delay_ms">%1$d ms</string>
+    <string name="cd_move_up">Move Up</string>
+    <string name="cd_move_down">Move Down</string>
+    <string name="editor_batch_delay_title">Set Delay for %1$d Selected Commands</string>
+    <string name="editor_edit_command_title">Edit Command (%1$s)</string>
+    <string name="editor_label_text_char">Text / Character:</string>
+    <string name="editor_label_delay_before">Delay before command (ms):</string>
+    <string name="editor_add_dialog_title">Add Keyboard Command</string>
+    <string name="editor_add_mode_text">Type Text (Arabic / English / Symbols)</string>
+    <string name="editor_add_mode_special">Special Key (Enter, Space, Tab, Arrows...)</string>
+    <string name="editor_add_mode_shortcut">Keyboard Shortcut (Ctrl / Alt / Shift + Key)</string>
+    <string name="editor_add_mode_delay">Delay / Pause Only</string>
+    <string name="editor_add_text_placeholder">Enter text to type (splits per keystroke)...</string>
+    <string name="editor_add_key_char_label">Key (A-Z, 0-9):</string>
+    <string name="action_type_text">Text</string>
+    <string name="action_type_special">Special Key</string>
+    <string name="action_type_shortcut">Shortcut</string>
+    <string name="action_type_delay">Delay</string>
+
+    <!-- Special Key Names in Add Command Dialog -->
+    <string name="special_key_enter_send">Enter (Send)</string>
+    <string name="special_key_shift_enter">Shift + Enter (Newline)</string>
+    <string name="special_key_space">Space</string>
+    <string name="special_key_tab">Tab</string>
+    <string name="special_key_backspace">Backspace</string>
+    <string name="special_key_arrow_up">Arrow Up</string>
+    <string name="special_key_arrow_down">Arrow Down</string>
+    <string name="special_key_arrow_left">Arrow Left</string>
+    <string name="special_key_arrow_right">Arrow Right</string>
+    <string name="special_key_home">Home</string>
+    <string name="special_key_end">End</string>
+    <string name="special_key_page_up">Page Up</string>
+    <string name="special_key_page_down">Page Down</string>
+    <string name="special_key_delete">Delete</string>
+    <string name="special_key_escape">Escape</string>
+
+    <!-- Shortcuts Settings Screen -->
+    <string name="shortcuts_title">Keyboard Shortcuts Settings</string>
+    <string name="shortcuts_restore_defaults">Restore Defaults</string>
+    <string name="group_ext_keyboard_status">External Keyboard Status (USB OTG / Bluetooth)</string>
+    <string name="shortcuts_no_ext_kb">No external USB OTG or Bluetooth keyboard detected.</string>
+    <string name="shortcuts_connect_ext_hint">Connect a USB OTG or Bluetooth keyboard and tap Refresh.</string>
+    <string name="shortcuts_acc_warning">Enable Accessibility Service so OTG/Bluetooth shortcuts trigger while using WhatsApp or other apps.</string>
+    <string name="shortcuts_listening_banner">Listening for External Key Press: %1$s</string>
+    <string name="shortcuts_listening_hint">Press any key or combo (e.g. Ctrl + F1, Alt + F2, Ctrl + Shift + R, F1..F12, Enter, Space, Arrows)...</string>
+    <string name="group_shortcut_tester">Shortcut Tester (Live OTG / Bluetooth Key Inspector)</string>
+    <string name="tester_connected_kb">Connected Keyboard:</string>
+    <string name="tester_last_key">Last Key Pressed:</string>
+    <string name="tester_last_key_value">%1$s (code %2$d)</string>
+    <string name="tester_modifier_state">Modifier State:</string>
+    <string name="tester_detected_shortcut">Detected Shortcut:</string>
+    <string name="tester_matched_function">Matched Function:</string>
+    <string name="tester_test_trigger">Test Trigger: %1$s</string>
+    <string name="shortcuts_assigned_header">Assigned Control Shortcuts (12 Functions)</string>
+    <string name="shortcuts_press_key">Press key...</string>
+    <string name="cd_compat_warning">Compatibility Warning</string>
+    <string name="shortcuts_ready">Ready</string>
+    <string name="shortcuts_listening_btn">Listening...</string>
+    <string name="shortcuts_assign_btn">Assign Shortcut</string>
+    <string name="shortcuts_conflict_title">Shortcut Conflict Detected</string>
+    <string name="shortcuts_conflict_body">\"%1$s\" is already assigned to \"%2$s\".\n\nAssign it to \"%3$s\" and clear the previous binding?</string>
+
+    <!-- 12 Shortcut Action Titles & Descriptions -->
+    <string name="shortcut_start_rec_title">Start Recording</string>
+    <string name="shortcut_start_rec_desc">Begin capturing keyboard actions</string>
+    <string name="shortcut_pause_rec_title">Pause Recording</string>
+    <string name="shortcut_pause_rec_desc">Temporarily pause keyboard capture</string>
+    <string name="shortcut_resume_rec_title">Resume Recording</string>
+    <string name="shortcut_resume_rec_desc">Resume paused keyboard capture</string>
+    <string name="shortcut_stop_rec_title">Stop Recording</string>
+    <string name="shortcut_stop_rec_desc">Finish and save current recording</string>
+    <string name="shortcut_start_play_title">Start Playback</string>
+    <string name="shortcut_start_play_desc">Play selected recording once</string>
+    <string name="shortcut_pause_play_title">Pause Playback</string>
+    <string name="shortcut_pause_play_desc">Temporarily pause running playback</string>
+    <string name="shortcut_resume_play_title">Resume Playback</string>
+    <string name="shortcut_resume_play_desc">Continue paused playback</string>
+    <string name="shortcut_stop_play_title">Stop Playback</string>
+    <string name="shortcut_stop_play_desc">Stop active playback immediately</string>
+    <string name="shortcut_repeat_play_title">Repeat Playback</string>
+    <string name="shortcut_repeat_play_desc">Start automated repeat playback</string>
+    <string name="shortcut_toggle_float_title">Show / Hide Floating Window</string>
+    <string name="shortcut_toggle_float_desc">Toggle floating overlay window</string>
+    <string name="shortcut_minimize_title">Minimize Window</string>
+    <string name="shortcut_minimize_desc">Switch floating window to Mini Mode</string>
+    <string name="shortcut_restore_title">Restore Window</string>
+    <string name="shortcut_restore_desc">Expand Mini Mode or bring main window up</string>
+
+    <!-- Shortcut Compatibility & Key Tester Localized Strings -->
+    <string name="key_unassigned">Unassigned</string>
+    <string name="kb_none_detected">None detected</string>
+    <string name="kb_hardware_system">Hardware / System Keyboard</string>
+    <string name="kb_conn_bluetooth">Bluetooth</string>
+    <string name="kb_conn_usb_otg">USB OTG / External</string>
+    <string name="kb_conn_builtin">Built-in Hardware</string>
+    <string name="kb_conn_external">External / Hardware</string>
+    <string name="kb_conn_virtual">Virtual / In-App</string>
+    <string name="kb_ext_numbered">External Keyboard #%1$d</string>
+    <string name="compat_unassigned">No shortcut assigned</string>
+    <string name="compat_press_alongside">Press another key alongside modifier...</string>
+    <string name="compat_warn_meta">Android OS often intercepts Meta/Win/Cmd keys at system level.</string>
+    <string name="compat_warn_alt_tab">Alt + Tab is reserved by Android for app switching.</string>
+    <string name="compat_warn_ctrl_alt_del">Ctrl + Alt + Delete may be intercepted by OS.</string>
+    <string name="compat_warn_system_nav">System hardware navigation/power keys cannot be reliably overridden.</string>
+    <string name="compat_warn_single_printable">Single printable key without Ctrl/Alt/Shift will block normal typing when active.</string>
+    <string name="compat_supported">Supported via USB OTG / Bluetooth with Accessibility Service enabled.</string>
+
+    <!-- System Guide & RSMK Dialogs -->
+    <string name="guide_title">Permissions &amp; Android Setup Guide</string>
+    <string name="guide_sec1_title">1. Required Permissions</string>
+    <string name="guide_sec1_body">• Display over other apps (SYSTEM_ALERT_WINDOW): Required for Floating Window &amp; Mini Mode.\n• Accessibility Service (BIND_ACCESSIBILITY_SERVICE): Required for external USB OTG / Bluetooth hotkeys across apps and automated text/key playback in WhatsApp, Telegram, and other apps.\n• Foreground Service + Notifications: Keeps Floating Window &amp; Mini Mode active over other apps.\n• Storage Access Framework (SAF): Used for Import/Export without broad storage permissions.</string>
+    <string name="guide_sec2_title">2. Android System Boundaries &amp; Privacy</string>
+    <string name="guide_sec2_body">• External USB OTG / Bluetooth Keyboards: Hardware KeyEvents &amp; compound hotkeys (e.g. Ctrl+1, Ctrl+F1) are captured across apps when Accessibility is enabled.\n• OS-Reserved Shortcuts: Combos like Alt+Tab, Meta/Win keys, Power, and Volume are intercepted by Android OS before any app.\n• On-Screen Soft Keyboard (IME): Android blocks background apps from keylogging Gboard/IME taps in other apps. Use the app\'s Capture Pad or Floating Input Pad for soft keyboard recording.\n• WhatsApp &amp; Telegram Playback: Uses Accessibility ACTION_SET_TEXT &amp; ACTION_IME_ENTER (no password fields are ever accessed or recorded).</string>
+    <string name="guide_sec3_title">3. Quick Activation Status</string>
+    <string name="guide_acc_status">Accessibility Service: %1$s</string>
+    <string name="state_enabled_upper">ENABLED</string>
+    <string name="state_disabled_upper">DISABLED</string>
+    <string name="btn_open_settings">Open Settings</string>
+    <string name="guide_overlay_status">Display Over Apps: %1$s</string>
+    <string name="state_granted_upper">GRANTED</string>
+    <string name="state_not_granted_upper">NOT GRANTED</string>
+    <string name="btn_grant_overlay">Grant Overlay</string>
+    <string name="guide_ime_active">Fast Macro IME: ACTIVE</string>
+    <string name="guide_ime_enabled">Fast Macro IME: ENABLED</string>
+    <string name="guide_ime_disabled">Fast Macro IME: DISABLED</string>
+    <string name="btn_switch_keyboard">Switch Keyboard</string>
+
+    <string name="rsmk_inspector_title">Windows .rsmk Binary Inspector</string>
+    <string name="rsmk_inspector_readonly_group">Read-Only File Analysis (Original Unmodified)</string>
+    <string name="rsmk_inspector_file">File: %1$s (%2$d bytes)</string>
+    <string name="rsmk_inspector_structure">Structure: %1$s</string>
+    <string name="rsmk_inspector_hex_label">Hex Dump (up to 2KB):</string>
+    <string name="rsmk_inspector_copied">Copied Hex Report!</string>
+    <string name="rsmk_inspector_copy">Copy Hex Report</string>
+    <string name="rsmk_inspector_unrecognized_group">Unrecognized Binary Variant (No Guessing)</string>
+    <string name="rsmk_inspector_unrecognized_body">This file did not match a valid RobotSoft .rsmk (v1/v2) binary, Android JSON, ZIP archive, Base64 .txt, or HEX dump. No fake extension-only conversion was performed and your original file was not altered.\n\n• Supported formats: Windows .rsmk (v1 and v2), .zip archives containing .rsmk, Base64-encoded .txt files, or HEX text dumps.</string>
+    <string name="btn_import_another">Import Another...</string>
+
+    <string name="rsmk_import_title">Windows .rsmk Imported (Read-Only)</string>
+    <string name="rsmk_import_summary_group">Binary Analysis Summary</string>
+    <string name="rsmk_import_direct_binary">Direct Binary .rsmk</string>
+    <string name="rsmk_import_summary_body">Recording: %1$s\nSource: %2$s (%3$s)\nFormat: RobotSoft RSMK v%4$d (%5$dB records @ 0x%6$s, %7$d bytes)\nKeyboard Layout: %8$s\nRaw Records: %9$d (KeyDown=%10$d, KeyUp=%11$d)\nConverted Commands: %12$d (Shortcuts=%13$d)\nMouse / Non-Keyboard Skipped: %14$d\nOriginal Duration Preserved: %15$ss (%16$d ms)</string>
+    <string name="rsmk_import_unmapped_vk">Unmapped Windows VK codes skipped: %1$s</string>
+    <string name="rsmk_import_layout_group">VK Keymap Layout &amp; Decoded Preview</string>
+    <string name="rsmk_import_layout_hint">.rsmk files store Windows physical VK_* codes. Select layout to re-map Arabic or English cleanly:</string>
+    <string name="btn_edit_commands">Edit Commands</string>
+    <string name="btn_ready_ok">Ready / OK</string>
+
+    <string name="rename_dialog_title">Rename Recording</string>
+    <string name="rename_dialog_placeholder">Recording name...</string>
+
+    <!-- MainActivity Toasts & File Errors -->
+    <string name="toast_file_read_error">Unable to read selected file \'%1$s\': %2$s</string>
+    <string name="err_permission_denied">permission denied</string>
+    <string name="err_empty_stream">File provider returned an empty stream.</string>
+    <string name="toast_file_empty">Selected file \'%1$s\' is empty (0 bytes).</string>
+    <string name="toast_imported_android">Imported \'%1$s\' (%2$d keys)</string>
+    <string name="toast_imported_windows">Imported Windows .rsmk v%1$d \'%2$s\' (%3$d keys)</string>
+    <string name="toast_exported_json">Recording exported (.rsmk JSON)</string>
+    <string name="toast_export_failed">Export failed: %1$s</string>
+    <string name="toast_exported_binary">Exported Windows .rsmk v%1$d (%2$d keys, %3$d bytes)</string>
+    <string name="toast_binary_export_failed">Binary export failed: %1$s</string>
+    <string name="toast_allow_overlay_perm">Please allow \'Display over other apps\' for Floating Window</string>
+    <string name="toast_enable_accessibility_perm">Enable \'Mouse and Keyboard Recorder Service\' in Accessibility</string>
+    <string name="toast_enable_ime_perm">Enable \'Macro Fast IME (AR/EN)\' then select it as your active keyboard for maximum playback speed</string>
+
+    <!-- MacroEngine Status & Toasts -->
+    <string name="status_ready_keyboard_only">Ready (Keyboard-Only Mode)</string>
+    <string name="status_selected_macro">Selected: %1$s (%2$d keys)</string>
+    <string name="status_created_macro">Created: %1$s</string>
+    <string name="status_saved_macro">Saved: %1$s (%2$d keys)</string>
+    <string name="toast_saved_macro">Saved %1$s</string>
+    <string name="status_saved_as_macro">Saved As: %1$s</string>
+    <string name="status_renamed_to">Renamed to %1$s</string>
+    <string name="status_recording_deleted">Recording deleted</string>
+    <string name="status_imported_json">Imported: %1$s (%2$d commands)</string>
+    <string name="status_imported_android">Imported Android Recording: %1$s (%2$d commands)</string>
+    <string name="status_imported_windows">Imported Windows .rsmk v%1$d (%2$s): %3$s (%4$d keys, %5$d mouse skipped)</string>
+    <string name="status_remapped_windows">Re-mapped \'%1$s\' using %2$s (%3$d keys)</string>
+    <string name="status_recording_started">Recording keyboard events...</string>
+    <string name="toast_recording_started">Recording Started</string>
+    <string name="status_recording_paused">Recording Paused (%1$d keys)</string>
+    <string name="toast_recording_paused">Recording Paused</string>
+    <string name="status_recording_resumed">Recording Resumed...</string>
+    <string name="toast_recording_resumed">Recording Resumed</string>
+    <string name="status_recording_stopped">Recording Stopped (%1$d keys saved)</string>
+    <string name="toast_recording_stopped">Recording Stopped &amp; Saved</string>
+    <string name="status_recording_progress">Recording... (%1$d keys)</string>
+    <string name="status_playback_paused">Playback Paused (Step %1$d)</string>
+    <string name="toast_playback_paused">Playback Paused</string>
+    <string name="status_playback_resumed">Playback Resumed</string>
+    <string name="toast_playback_resumed">Playback Resumed</string>
+    <string name="status_playback_stopped">Playback Stopped</string>
+    <string name="status_no_commands">No keyboard commands recorded to play.</string>
+    <string name="toast_no_commands">Record or add keyboard commands first</string>
+    <string name="status_prestart_delay">Starting in %1$dms...</string>
+    <string name="status_playing_step">Playing #%1$d • Key %2$d/%3$d: %4$s (%5$s%6$s)</string>
+    <string name="status_waiting_repeat">Waiting %1$dms before repeat #%2$d...</string>
+    <string name="status_playback_finished_single">Playback finished (1 pass • Measured %1$sX • Avg %2$sms/key (%3$dms))</string>
+    <string name="status_playback_finished_multi">Playback finished (%1$d passes • Measured %2$sX • Avg %3$sms/key (%4$dms))</string>
+    <string name="toast_playback_completed">Playback completed (%1$dx)</string>
+    <string name="status_stopped_manual">Stopped on manual keyboard input</string>
+
+    <!-- Engine Execution Paths & Safety Stop Messages -->
+    <string name="exec_path_idle">Idle</string>
+    <string name="exec_path_starting">Starting</string>
+    <string name="exec_path_delay">Delay</string>
+    <string name="exec_path_custom_hook">Custom Hook</string>
+    <string name="exec_path_key_by_key">Key-by-Key</string>
+    <string name="exec_path_hybrid_ime">Hybrid IME (1-by-1)</string>
+    <string name="exec_path_fast_ime">RSMKFastIME (1-by-1)</string>
+    <string name="exec_path_fast_ime_focus_changed">RSMKFastIME (Focus Changed)</string>
+    <string name="exec_path_fast_ime_disconnected">RSMKFastIME (Disconnected)</string>
+    <string name="exec_path_fast_ime_lost">RSMKFastIME (Lost)</string>
+    <string name="exec_path_blocked_password">Blocked (Password Field)</string>
+    <string name="exec_path_acc_fallback">Acc Fallback (1-by-1)</string>
+    <string name="exec_path_acc">Acc (1-by-1)</string>
+    <string name="exec_path_in_app_preview">In-App Preview</string>
+    <string name="exec_path_no_target">No Target</string>
+
+    <string name="stop_reason_password">Stopped safely: password field detected.</string>
+    <string name="stop_reason_focus_changed">Stopped safely: editor focus changed between apps.</string>
+    <string name="stop_reason_focus_changed_apps">Stopped safely: editor focus changed from \'%1$s\' to \'%2$s\'.</string>
+    <string name="stop_reason_ic_rejected">Stopped safely: target input field rejected input.</string>
+    <string name="stop_reason_ic_rejected_char">Stopped safely: InputConnection rejected grapheme \'%1$s\'.</string>
+    <string name="stop_reason_dispatch_failed">Stopped safely: failed to dispatch command.</string>
+    <string name="stop_reason_dispatch_failed_cmd">Stopped safely: failed to dispatch \'%1$s\' (%2$s).</string>
+    <string name="stop_reason_ic_lost">Stopped safely: InputConnection lost during playback.</string>
+    <string name="stop_reason_no_target">Stopped safely: no active InputConnection or Accessibility target.</string>
+    <string name="status_playing_step_no_path">Playing #%1$d • Key %2$d/%3$d: %4$s (%5$s)</string>
+
+    <string name="kb_name_with_conn">%1$s [%2$s]</string>
+    <string name="kb_name_with_conn_parens">%1$s (%2$s)</string>
+    <string name="overlay_multiplier_btn">1X–50X</string>
+    <string name="trackbar_unit_ms">%1$d ms</string>
+    <string name="trackbar_unit_ms_compact">%1$dms</string>
+    <string name="rsmk_container_base64">Base64: %1$s</string>
+    <string name="rsmk_container_hex">HEX: %1$s</string>
+    <string name="rsmk_container_zip">ZIP: %1$s</string>
+
+    <!-- RSMK Parser & Compatibility Localized Messages -->
+    <string name="rsmk_err_empty">File is empty (0 bytes).</string>
+    <string name="rsmk_err_depth">Exceeded maximum nested container depth.</string>
+    <string name="rsmk_err_depth_num">Exceeded maximum nested container depth (%1$d).</string>
+    <string name="rsmk_err_missing_magic">Missing RSMK binary magic header.</string>
+    <string name="rsmk_err_too_short">File is too short to be a valid Windows .rsmk recording.</string>
+    <string name="rsmk_err_too_short_bytes">File is too short (%1$d bytes) to be a valid Windows .rsmk recording.</string>
+    <string name="rsmk_err_unsupported_version">Unsupported Windows .rsmk binary version.</string>
+    <string name="rsmk_err_unsupported_version_num">Unsupported Windows .rsmk binary version: v%1$d (supported: v1 and v2).</string>
+    <string name="rsmk_err_no_record_block">Could not locate a valid event record block (file may be truncated or corrupt).</string>
+    <string name="rsmk_err_no_record_block_ver">Could not locate a valid v%1$d event record block inside \'%2$s\' (%3$d bytes). The file may be truncated or corrupt.</string>
+    <string name="rsmk_err_stream_alignment">Invalid .rsmk event stream alignment.</string>
+    <string name="rsmk_err_stream_alignment_ver">Invalid .rsmk v%1$d event stream alignment (payload=%2$d, span=%3$d bytes).</string>
+    <string name="rsmk_err_zero_keyboard_cmds">Windows .rsmk parsed, but it contains 0 keyboard commands to import.</string>
+    <string name="rsmk_err_zero_keyboard_cmds_ver">Windows .rsmk v%1$d parsed (%2$d records, %3$d mouse/non-keyboard events ignored), but it contains 0 keyboard commands to import.</string>
+    <string name="rsmk_err_unsupported_format">Unsupported file format: not a valid Windows binary .rsmk, Android JSON, ZIP archive, Base64 .txt, or HEX dump.</string>
+    <string name="rsmk_err_zip_extract">Failed to extract ZIP archive (corrupt or encrypted ZIP).</string>
+    <string name="rsmk_err_zip_extract_file">Failed to extract ZIP archive \'%1$s\': %2$s.</string>
+    <string name="rsmk_err_zip_corrupt_encrypted">corrupt or encrypted ZIP</string>
+    <string name="rsmk_err_zip_empty">ZIP archive contains no .rsmk, .json, .hex, or .txt recording files.</string>
+    <string name="rsmk_err_zip_empty_file">ZIP archive \'%1$s\' contains no .rsmk, .json, .hex, or .txt recording files.</string>
+    <string name="rsmk_err_zip_no_supported">No supported recording found inside ZIP archive.</string>
+    <string name="rsmk_err_zip_no_supported_file">No supported recording found inside ZIP archive \'%1$s\'.</string>
+
+    <string name="rsmk_hint_zip">ZIP / PK container header detected (50 4B)</string>
+    <string name="rsmk_hint_utf16">UTF-16 LE BOM detected (FF FE)</string>
+    <string name="rsmk_hint_ascii">ASCII header signature</string>
+    <string name="rsmk_hint_ascii_sig">ASCII header signature: \"%1$s\"</string>
+    <string name="rsmk_hint_binary">Binary container (%1$d bytes total)</string>
 </resources>

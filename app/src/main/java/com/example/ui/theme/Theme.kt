@@ -5,7 +5,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 private val WindowsColorScheme = lightColorScheme(
@@ -38,10 +41,12 @@ private val WindowsShapes = Shapes(
 fun MyApplicationTheme(
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = WindowsColorScheme,
-        typography = Typography,
-        shapes = WindowsShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        MaterialTheme(
+            colorScheme = WindowsColorScheme,
+            typography = Typography,
+            shapes = WindowsShapes,
+            content = content
+        )
+    }
 }

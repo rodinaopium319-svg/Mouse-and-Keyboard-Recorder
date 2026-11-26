@@ -32,10 +32,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.R
 import com.example.data.model.EnterKeyBehavior
 import com.example.data.model.KeyShortcutBinding
 import com.example.data.model.MacroPlaybackSettings
@@ -47,6 +49,8 @@ import com.example.ui.components.WindowsGroupBox
 import com.example.ui.components.WindowsNumericUpDown
 import com.example.ui.components.WindowsRadioButton
 import com.example.ui.components.WindowsTextBox
+import com.example.ui.localizedKeyBindingDisplayText
+import com.example.ui.localizedLabel
 import com.example.ui.theme.WinPalette
 
 @Composable
@@ -82,7 +86,7 @@ fun OptionsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Options",
+                        text = stringResource(R.string.options_title),
                         fontSize = 13.sp,
                         color = WinPalette.TitleBarText,
                         modifier = Modifier.weight(1f)
@@ -93,7 +97,12 @@ fun OptionsDialog(
                             .clickable(onClick = onDismiss),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Close, "Close Options", modifier = Modifier.size(15.dp), tint = WinPalette.TitleBarText)
+                        Icon(
+                            Icons.Default.Close,
+                            stringResource(R.string.cd_close_options),
+                            modifier = Modifier.size(15.dp),
+                            tint = WinPalette.TitleBarText
+                        )
                     }
                 }
 
@@ -105,7 +114,7 @@ fun OptionsDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // 1. Record Directory GroupBox
-                    WindowsGroupBox(title = "Record Directory") {
+                    WindowsGroupBox(title = stringResource(R.string.group_record_directory)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -130,14 +139,14 @@ fun OptionsDialog(
                     }
 
                     // 2. Hotkey Setting GroupBox
-                    WindowsGroupBox(title = "Hotkey Setting") {
+                    WindowsGroupBox(title = stringResource(R.string.group_hotkey_setting)) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val rows = listOf(
-                                "Start Recording:" to (shortcuts[ShortcutAction.START_RECORDING]?.displayText ?: "Ctrl + F1"),
-                                "Stop Recording:" to (shortcuts[ShortcutAction.STOP_RECORDING]?.displayText ?: "Ctrl + F4"),
-                                "Start Repeating:" to (shortcuts[ShortcutAction.REPEAT_PLAYBACK]?.displayText ?: "Alt + F3"),
-                                "Stop Repeating:" to (shortcuts[ShortcutAction.STOP_PLAYBACK]?.displayText ?: "Ctrl + F7"),
-                                "Pause Repeating:" to (shortcuts[ShortcutAction.PAUSE_PLAYBACK]?.displayText ?: "Ctrl + F6")
+                                stringResource(R.string.hotkey_start_recording) to localizedKeyBindingDisplayText(shortcuts[ShortcutAction.START_RECORDING]?.displayText ?: "Ctrl + F1"),
+                                stringResource(R.string.hotkey_stop_recording) to localizedKeyBindingDisplayText(shortcuts[ShortcutAction.STOP_RECORDING]?.displayText ?: "Ctrl + F4"),
+                                stringResource(R.string.hotkey_start_repeating) to localizedKeyBindingDisplayText(shortcuts[ShortcutAction.REPEAT_PLAYBACK]?.displayText ?: "Alt + F3"),
+                                stringResource(R.string.hotkey_stop_repeating) to localizedKeyBindingDisplayText(shortcuts[ShortcutAction.STOP_PLAYBACK]?.displayText ?: "Ctrl + F7"),
+                                stringResource(R.string.hotkey_pause_repeating) to localizedKeyBindingDisplayText(shortcuts[ShortcutAction.PAUSE_PLAYBACK]?.displayText ?: "Ctrl + F6")
                             )
                             rows.forEach { (label, hotkey) ->
                                 Row(
@@ -170,7 +179,7 @@ fun OptionsDialog(
                             }
                             Spacer(Modifier.height(2.dp))
                             WindowsButton(
-                                text = "Configure All 12 Shortcuts & OTG Tester...",
+                                text = stringResource(R.string.btn_configure_all_shortcuts),
                                 onClick = {
                                     onDismiss()
                                     onOpenShortcutsManager()
@@ -183,36 +192,36 @@ fun OptionsDialog(
                     }
 
                     // 3. Messaging & Windows .rsmk Layout Compatibility
-                    WindowsGroupBox(title = "WhatsApp Enter & .rsmk Layout") {
-                        Text("Enter key in WhatsApp / Telegram:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    WindowsGroupBox(title = stringResource(R.string.group_whatsapp_enter_layout)) {
+                        Text(stringResource(R.string.label_enter_key_behavior), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         EnterKeyBehavior.entries.forEach { mode ->
                             WindowsRadioButton(
                                 selected = enterKeyBehavior == mode,
-                                label = mode.label,
+                                label = mode.localizedLabel(),
                                 onClick = { enterKeyBehavior = mode }
                             )
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("Windows .rsmk physical VK layout:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(stringResource(R.string.label_windows_rsmk_layout), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         WindowsKeyboardLayout.entries.forEach { layout ->
                             WindowsRadioButton(
                                 selected = defaultWindowsLayout == layout,
-                                label = layout.label,
+                                label = layout.localizedLabel(),
                                 onClick = { defaultWindowsLayout = layout }
                             )
                         }
                     }
 
                     // 4. General GroupBox (100% keyboard-only, zero mouse options)
-                    WindowsGroupBox(title = "General") {
+                    WindowsGroupBox(title = stringResource(R.string.group_general)) {
                         WindowsCheckbox(
                             checked = doNotStopOnManualKey,
-                            label = "Do not stop repeating on manual keyboard input",
+                            label = stringResource(R.string.chk_do_not_stop_manual),
                             onCheckedChange = { doNotStopOnManualKey = it }
                         )
                         WindowsCheckbox(
                             checked = doNotShowProgressWindow,
-                            label = "Do not show progress window when repeating",
+                            label = stringResource(R.string.chk_do_not_show_progress),
                             onCheckedChange = { doNotShowProgressWindow = it }
                         )
                         Spacer(Modifier.height(4.dp))
@@ -220,7 +229,7 @@ fun OptionsDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Pre-start delay (ms):", fontSize = 12.5.sp, color = WinPalette.TextPrimary)
+                            Text(stringResource(R.string.label_pre_start_delay), fontSize = 12.5.sp, color = WinPalette.TextPrimary)
                             WindowsNumericUpDown(
                                 value = preStartDelayMs,
                                 onValueChange = { preStartDelayMs = it },
@@ -237,7 +246,7 @@ fun OptionsDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         WindowsButton(
-                            text = "OK",
+                            text = stringResource(R.string.action_ok),
                             onClick = {
                                 onSave(
                                     currentSettings.copy(
@@ -255,7 +264,7 @@ fun OptionsDialog(
                         )
                         Spacer(Modifier.width(18.dp))
                         WindowsButton(
-                            text = "Cancel",
+                            text = stringResource(R.string.action_cancel),
                             onClick = onDismiss,
                             testTag = "options_cancel_btn",
                             modifier = Modifier.width(96.dp)

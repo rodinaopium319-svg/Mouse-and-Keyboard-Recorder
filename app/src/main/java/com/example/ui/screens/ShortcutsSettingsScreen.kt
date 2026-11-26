@@ -33,11 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.R
 import com.example.data.model.ConnectedKeyboardInfo
 import com.example.data.model.KeyShortcutBinding
 import com.example.data.model.KeyTestReport
@@ -46,6 +48,13 @@ import com.example.data.model.ShortcutCompatibility
 import com.example.engine.ShortcutManager
 import com.example.ui.components.WindowsButton
 import com.example.ui.components.WindowsGroupBox
+import com.example.ui.localizedCompatibilityNote
+import com.example.ui.localizedConnectionType
+import com.example.ui.localizedDescription
+import com.example.ui.localizedDeviceName
+import com.example.ui.localizedKeyBindingDisplayText
+import com.example.ui.localizedModifiersText
+import com.example.ui.localizedTitle
 import com.example.ui.theme.WinPalette
 
 @Composable
@@ -86,21 +95,21 @@ fun ShortcutsSettingsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             WindowsButton(
-                text = "Back",
+                text = stringResource(R.string.action_back),
                 onClick = onBack,
                 testTag = "shortcuts_back_btn",
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "Keyboard Shortcuts Settings",
+                text = stringResource(R.string.shortcuts_title),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = WinPalette.TitleBarText,
                 modifier = Modifier.weight(1f)
             )
             WindowsButton(
-                text = "Restore Defaults",
+                text = stringResource(R.string.shortcuts_restore_defaults),
                 onClick = onRestoreDefaults,
                 testTag = "shortcuts_restore_defaults_btn",
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -116,7 +125,7 @@ fun ShortcutsSettingsScreen(
         ) {
             // 1. Connected External Keyboard Status (USB OTG / Bluetooth)
             item {
-                WindowsGroupBox(title = "External Keyboard Status (USB OTG / Bluetooth)") {
+                WindowsGroupBox(title = stringResource(R.string.group_ext_keyboard_status)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -131,19 +140,23 @@ fun ShortcutsSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             if (connectedKeyboards.isEmpty()) {
                                 Text(
-                                    "No external USB OTG or Bluetooth keyboard detected.",
+                                    stringResource(R.string.shortcuts_no_ext_kb),
                                     fontSize = 12.5.sp,
                                     color = WinPalette.TextPrimary
                                 )
                                 Text(
-                                    "Connect a USB OTG or Bluetooth keyboard and tap Refresh.",
+                                    stringResource(R.string.shortcuts_connect_ext_hint),
                                     fontSize = 11.sp,
                                     color = WinPalette.TextSecondary
                                 )
                             } else {
                                 connectedKeyboards.forEach { kb ->
                                     Text(
-                                        text = "${kb.name} [${kb.connectionType}]",
+                                        text = stringResource(
+                                            R.string.kb_name_with_conn,
+                                            localizedDeviceName(kb.name),
+                                            localizedConnectionType(kb.connectionType)
+                                        ),
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = WinPalette.PlayGreen
@@ -152,7 +165,7 @@ fun ShortcutsSettingsScreen(
                             }
                         }
                         WindowsButton(
-                            text = "Refresh",
+                            text = stringResource(R.string.action_refresh),
                             onClick = onRefreshDevices,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         )
@@ -170,12 +183,12 @@ fun ShortcutsSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Enable Accessibility Service so OTG/Bluetooth shortcuts trigger while using WhatsApp or other apps.",
+                                text = stringResource(R.string.shortcuts_acc_warning),
                                 fontSize = 11.5.sp,
                                 modifier = Modifier.weight(1f)
                             )
                             WindowsButton(
-                                text = "Enable",
+                                text = stringResource(R.string.action_enable),
                                 onClick = onOpenAccessibilitySettings,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             )
@@ -198,19 +211,19 @@ fun ShortcutsSettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Listening for External Key Press: ${capturingAction.title}",
+                                text = stringResource(R.string.shortcuts_listening_banner, capturingAction.localizedTitle()),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = WinPalette.AccentBlue
                             )
                             Text(
-                                text = "Press any key or combo (e.g. Ctrl + F1, Alt + F2, Ctrl + Shift + R, F1..F12, Enter, Space, Arrows)...",
+                                text = stringResource(R.string.shortcuts_listening_hint),
                                 fontSize = 11.5.sp,
                                 color = WinPalette.TextPrimary
                             )
                         }
                         WindowsButton(
-                            text = "Cancel",
+                            text = stringResource(R.string.action_cancel),
                             onClick = onCancelCapture,
                             testTag = "cancel_capture_btn"
                         )
@@ -220,16 +233,36 @@ fun ShortcutsSettingsScreen(
 
             // 3. Live Shortcut Tester Panel
             item {
-                WindowsGroupBox(title = "Shortcut Tester (Live OTG / Bluetooth Key Inspector)") {
+                WindowsGroupBox(title = stringResource(R.string.group_shortcut_tester)) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TesterRow("Connected Keyboard:", "${testerReport.keyboardName} (${testerReport.connectionType})")
-                        TesterRow("Last Key Pressed:", "${testerReport.lastKeyLabel} (code ${testerReport.lastKeyCode})")
-                        TesterRow("Modifier State:", testerReport.activeModifiersText)
-                        TesterRow("Detected Shortcut:", testerReport.detectedComboText, highlight = true)
-                        TesterRow("Matched Function:", testerReport.matchedAction?.title ?: "None")
+                        TesterRow(
+                            stringResource(R.string.tester_connected_kb),
+                            stringResource(
+                                R.string.kb_name_with_conn_parens,
+                                localizedDeviceName(testerReport.keyboardName),
+                                localizedConnectionType(testerReport.connectionType)
+                            )
+                        )
+                        TesterRow(
+                            stringResource(R.string.tester_last_key),
+                            stringResource(R.string.tester_last_key_value, testerReport.lastKeyLabel, testerReport.lastKeyCode)
+                        )
+                        TesterRow(
+                            stringResource(R.string.tester_modifier_state),
+                            localizedModifiersText(testerReport.activeModifiersText)
+                        )
+                        TesterRow(
+                            stringResource(R.string.tester_detected_shortcut),
+                            localizedKeyBindingDisplayText(testerReport.detectedComboText),
+                            highlight = true
+                        )
+                        TesterRow(
+                            stringResource(R.string.tester_matched_function),
+                            testerReport.matchedAction?.localizedTitle() ?: stringResource(R.string.action_none)
+                        )
                         if (testerReport.compatibilityNote.isNotEmpty()) {
                             Text(
-                                text = testerReport.compatibilityNote,
+                                text = localizedCompatibilityNote(testerReport.compatibilityNote),
                                 fontSize = 11.sp,
                                 color = WinPalette.TextSecondary
                             )
@@ -237,7 +270,7 @@ fun ShortcutsSettingsScreen(
                         if (testerReport.matchedAction != null) {
                             Spacer(Modifier.height(4.dp))
                             WindowsButton(
-                                text = "Test Trigger: ${testerReport.matchedAction.title}",
+                                text = stringResource(R.string.tester_test_trigger, testerReport.matchedAction.localizedTitle()),
                                 onClick = { onTestExecuteAction(testerReport.matchedAction) },
                                 isPrimary = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -250,7 +283,7 @@ fun ShortcutsSettingsScreen(
             // 4. All 12 Assignable Shortcut Functions
             item {
                 Text(
-                    text = "Assigned Control Shortcuts (12 Functions)",
+                    text = stringResource(R.string.shortcuts_assigned_header),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = WinPalette.TextPrimary,
@@ -279,13 +312,13 @@ fun ShortcutsSettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = action.title,
+                                text = action.localizedTitle(),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = WinPalette.TextPrimary
                             )
                             Text(
-                                text = action.description,
+                                text = action.localizedDescription(),
                                 fontSize = 11.sp,
                                 color = WinPalette.TextSecondary
                             )
@@ -297,7 +330,7 @@ fun ShortcutsSettingsScreen(
                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = if (isListening) "Press key..." else binding.displayText,
+                                text = if (isListening) stringResource(R.string.shortcuts_press_key) else localizedKeyBindingDisplayText(binding.displayText),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (binding.keyCode == 0) WinPalette.TextDisabled else WinPalette.AccentBlue
@@ -313,13 +346,13 @@ fun ShortcutsSettingsScreen(
                         if (binding.compatibility == ShortcutCompatibility.SYSTEM_RESERVED_WARNING) {
                             Icon(
                                 imageVector = Icons.Default.Warning,
-                                contentDescription = "Compatibility Warning",
+                                contentDescription = stringResource(R.string.cd_compat_warning),
                                 tint = WinPalette.PauseAmber,
                                 modifier = Modifier.size(14.dp)
                             )
                         }
                         Text(
-                            text = binding.compatibilityNote.ifEmpty { "Ready" },
+                            text = localizedCompatibilityNote(binding.compatibilityNote),
                             fontSize = 10.5.sp,
                             color = if (binding.compatibility == ShortcutCompatibility.SYSTEM_RESERVED_WARNING) {
                                 WinPalette.PauseAmber
@@ -331,7 +364,7 @@ fun ShortcutsSettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         WindowsButton(
-                            text = if (isListening) "Listening..." else "Assign Shortcut",
+                            text = if (isListening) stringResource(R.string.shortcuts_listening_btn) else stringResource(R.string.shortcuts_assign_btn),
                             onClick = { onStartCapture(action) },
                             isPrimary = isListening,
                             testTag = "assign_${action.name.lowercase()}",
@@ -339,7 +372,7 @@ fun ShortcutsSettingsScreen(
                             modifier = Modifier.height(30.dp)
                         )
                         WindowsButton(
-                            text = "Clear",
+                            text = stringResource(R.string.action_clear),
                             onClick = { onClearShortcut(action) },
                             enabled = binding.keyCode != 0,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
@@ -360,24 +393,29 @@ fun ShortcutsSettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Shortcut Conflict Detected",
+                        text = stringResource(R.string.shortcuts_conflict_title),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = WinPalette.RecordRed
                     )
                     Text(
-                        text = "\"${conflict.displayText}\" is already assigned to \"${conflict.conflictingAction.title}\".\n\nAssign it to \"${conflict.targetAction.title}\" and clear the previous binding?",
+                        text = stringResource(
+                            R.string.shortcuts_conflict_body,
+                            conflict.displayText,
+                            conflict.conflictingAction.localizedTitle(),
+                            conflict.targetAction.localizedTitle()
+                        ),
                         fontSize = 12.5.sp,
                         color = WinPalette.TextPrimary
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         WindowsButton(
-                            text = "Reassign",
+                            text = stringResource(R.string.action_reassign),
                             isPrimary = true,
                             onClick = onConfirmConflictOverwrite
                         )
                         WindowsButton(
-                            text = "Cancel",
+                            text = stringResource(R.string.action_cancel),
                             onClick = onDismissConflict
                         )
                     }

@@ -1,0 +1,514 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App Identity & System Services (Existing Keys Preserved) -->
+    <string name="app_name">مسجل الماوس ولوحة المفاتيح</string>
+    <string name="accessibility_service_label">خدمة مسجل الماوس ولوحة المفاتيح</string>
+    <string name="accessibility_service_description">تمكّن تشغيل ماكرو لوحة المفاتيح داخل حقول النص المركّز عليها واكتشاف اختصارات لوحة المفاتيح الخارجية USB OTG / Bluetooth المخصّصة عبر التطبيقات. لا تلتقط كلمات المرور أو الحقول الحساسة.</string>
+    <string name="overlay_notification_channel_name">أدوات التحكم العائمة للمسجل</string>
+    <string name="overlay_notification_title">مسجل الماوس ولوحة المفاتيح نشط</string>
+    <string name="overlay_notification_text">النافذة العائمة وعناصر التحكم بماكرو لوحة المفاتيح قيد التشغيل.</string>
+    <string name="fast_ime_label">لوحة المفاتيح السريعة للماكرو (AR/EN)</string>
+    <string name="fast_ime_subtype_ar">العربية (لوحة الماكرو السريعة)</string>
+    <string name="fast_ime_subtype_en">الإنجليزية الأمريكية (لوحة الماكرو السريعة)</string>
+
+    <!-- Common Actions & Units -->
+    <string name="action_ok">موافق</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_save">حفظ</string>
+    <string name="action_close">إغلاق</string>
+    <string name="action_back">رجوع</string>
+    <string name="action_apply">تطبيق</string>
+    <string name="action_add">إضافة</string>
+    <string name="action_delete">حذف</string>
+    <string name="action_edit">تعديل</string>
+    <string name="action_duplicate">تكرار</string>
+    <string name="action_clear">مسح</string>
+    <string name="action_refresh">تحديث</string>
+    <string name="action_enable">تفعيل</string>
+    <string name="action_reassign">إعادة تعيين</string>
+    <string name="action_none">لا يوجد</string>
+    <string name="unit_hour">ساعة</string>
+    <string name="unit_minute">دقيقة</string>
+    <string name="unit_second">ثانية</string>
+    <string name="unit_times">مرة</string>
+    <string name="unit_time_suffix">المدة</string>
+    <string name="untitled_recording">تسجيل بدون عنوان</string>
+    <string name="recording_name_prefix">تسجيل_%1$d</string>
+    <string name="sample_greeting_name">ماكرو تحية سريع</string>
+    <string name="sample_arabic_name">قالب رد عربي</string>
+
+    <!-- Main Screen Menus -->
+    <string name="menu_file">ملف</string>
+    <string name="menu_file_new">تسجيل جديد</string>
+    <string name="menu_file_save">حفظ التسجيل</string>
+    <string name="menu_file_rename">إعادة تسمية المحدد...</string>
+    <string name="menu_file_delete">حذف المحدد</string>
+    <string name="menu_file_import">استيراد تسجيل (.rsmk / .zip / Base64 / .hex / .json)...</string>
+    <string name="menu_file_import_windows">استيراد تسجيل Windows (.rsmk / .zip / .txt)...</string>
+    <string name="menu_file_export_android">تصدير تسجيل Android (.rsmk / .json)...</string>
+    <string name="menu_file_export_win_v2">تصدير ملف Windows الثنائي (.rsmk v2)...</string>
+    <string name="menu_file_export_win_v1">تصدير ملف Windows الثنائي (.rsmk v1)...</string>
+    <string name="menu_file_exit">خروج</string>
+
+    <string name="menu_edit">تحرير</string>
+    <string name="menu_edit_open_editor">فتح محرر التسجيل</string>
+    <string name="menu_edit_toggle_pad">إظهار/إخفاء لوحة التقاط المفاتيح</string>
+    <string name="menu_edit_clear_pads">مسح لوحات الالتقاط والمعاينة</string>
+
+    <string name="menu_tools">أدوات</string>
+    <string name="menu_tools_options">خيارات...</string>
+    <string name="menu_tools_shortcuts">إعدادات اختصارات لوحة المفاتيح (OTG)...</string>
+    <string name="menu_tools_open_floating">فتح النافذة العائمة</string>
+    <string name="menu_tools_switch_mini">التبديل إلى الوضع المصغّر</string>
+
+    <string name="menu_help">مساعدة</string>
+    <string name="menu_help_guide">أذونات لوحة المفاتيح وحدود Android...</string>
+    <string name="menu_help_accessibility">تفعيل خدمة إمكانية الوصول</string>
+    <string name="menu_help_overlay">منح إذن الظهور فوق التطبيقات</string>
+    <string name="badge_otg_count">OTG (%1$d)</string>
+
+    <!-- Permission Banner -->
+    <string name="banner_enable_accessibility">فعّل إمكانية الوصول للكتابة عبر التطبيقات واختصارات OTG.</string>
+    <string name="banner_allow_overlay">اسمح بالظهور فوق التطبيقات لتشغيل النافذة العائمة.</string>
+    <string name="btn_accessibility">إمكانية الوصول</string>
+    <string name="btn_overlay">النافذة العائمة</string>
+
+    <!-- Repeat & Transport Controls -->
+    <string name="repeat_once">تكرار مرة واحدة</string>
+    <string name="repeat_count_prefix">تكرار</string>
+    <string name="repeat_for_prefix">تكرار لمدة</string>
+    <string name="repeat_continuous">تكرار مستمر (حتى الإيقاف)</string>
+    <string name="opt_optimize_speed">تحسين سرعة التكرار</string>
+    <string name="opt_stop_when_finished">إيقاف التشغيل عند انتهاء التكرار</string>
+    <string name="opt_no_activate_window">عدم تنشيط هذه النافذة عند توقف التكرار</string>
+
+    <string name="btn_record_hotkey">تسجيل (%1$s)</string>
+    <string name="btn_stop_rec_short">إيقاف التسجيل</string>
+    <string name="btn_stop_recording">إيقاف التسجيل</string>
+    <string name="btn_resume_rec_short">استئناف التسجيل</string>
+    <string name="btn_resume_recording">استئناف التسجيل</string>
+    <string name="btn_repeat_hotkey">تكرار (%1$s)</string>
+    <string name="btn_stop_playback">إيقاف التشغيل</string>
+    <string name="btn_play">تشغيل</string>
+    <string name="btn_pause">إيقاف مؤقت</string>
+    <string name="btn_resume">استئناف</string>
+    <string name="btn_pause_rec">إيقاف التسجيل مؤقتًا</string>
+    <string name="btn_stop">إيقاف</string>
+    <string name="btn_float_short">عائم</string>
+    <string name="btn_floating">نافذة عائمة</string>
+    <string name="btn_mini_short">مصغّر</string>
+    <string name="btn_mini_mode">الوضع المصغّر</string>
+    <string name="btn_shortcuts">الاختصارات</string>
+    <string name="btn_record">تسجيل</string>
+    <string name="btn_repeat">تكرار</string>
+
+    <!-- Delay Between Repeats -->
+    <string name="group_delay_between_repeats">زمن التأخير بين كل تكرارين</string>
+    <string name="chk_delay_between_repeats">تحديد زمن التأخير بين التكرارات</string>
+    <string name="chk_random_delay">تأخير بزمن عشوائي (من 0 إلى الزمن المحدد أعلاه)</string>
+
+    <!-- Speed Settings & Telemetry -->
+    <string name="group_repeat_speed">إعدادات سرعة التكرار</string>
+    <string name="radio_multiplier_mode">مضاعف السرعة (1X – 50X)</string>
+    <string name="radio_custom_speed_mode">سرعة مخصّصة (ms)</string>
+    <string name="trackbar_1x_tasker">1X (Tasker)</string>
+    <string name="trackbar_slow">بطيء</string>
+    <string name="trackbar_normal">عادي</string>
+    <string name="trackbar_fast">سريع</string>
+    <string name="label_requested_value">المطلوب: %1$s</string>
+    <string name="label_speed_x_range">السرعة X (1-50):</string>
+    <string name="hint_1_to_50">1-50</string>
+    <string name="label_presets">قوالب جاهزة:</string>
+    <string name="label_active_value">النشط: %1$s</string>
+    <string name="label_custom_ms">تأخير مخصّص (ms):</string>
+    <string name="hint_custom_ms">ms (مثل 56)</string>
+    <string name="label_range_start">بداية النطاق:</string>
+    <string name="label_range_end">النهاية:</string>
+    <string name="label_range_step">الخطوة:</string>
+    <string name="note_zero_ms_max_speed">قيمة 0ms تتخطى الانتظار البرمجي بالكامل وترسل الأحرف واحدًا تلو الآخر بأقصى سرعة Android IPC.</string>
+
+    <string name="speed_display_max_os">0ms (أقصى سرعة للنظام)</string>
+    <string name="speed_display_per_grapheme">%1$dms / وحدة حرفية</string>
+    <string name="speed_display_1x_ref">1X (سرعة Tasker المرجعية)</string>
+    <string name="speed_display_multiplier">سرعة %1$s</string>
+
+    <string name="telemetry_run_play_to_measure">— (اضغط تشغيل للقياس)</string>
+    <string name="telemetry_measured_value">المُقاس: %1$s</string>
+    <string name="telemetry_measured_per_grapheme">%1$s ms/حرف</string>
+    <string name="telemetry_measured_x_format">%1$sX (%2$sms/مفتاح)</string>
+    <string name="telemetry_duration_summary">الفعلي: %1$dms | المستهدف: %2$dms | مرجع 1X: %3$dms (%4$d/%5$d مفتاح)</string>
+    <string name="telemetry_path_summary">المسار: %1$s • الأحرف: %2$d • المُرسل: %3$d • أوامر IME IPC: %4$d | Acc IPC: %5$d</string>
+
+    <string name="ime_banner_active">لوحة Fast IME الصامتة: نشطة (إدخال بدون واجهة حرفًا بحرف)</string>
+    <string name="ime_banner_enabled">لوحة Fast IME الصامتة: مفعّلة (بدّل لوحة المفاتيح لأقصى سرعة)</string>
+    <string name="ime_banner_disabled">اختياري: فعّل لوحة Fast IME الصامتة لأقصى سرعة حرفًا بحرف</string>
+    <string name="btn_switch_ime">تبديل IME</string>
+    <string name="btn_enable_ime">تفعيل IME</string>
+
+    <!-- Capture Pad & Recordings Table -->
+    <string name="btn_hide_keyboard_pad">إخفاء لوحة المفاتيح</string>
+    <string name="btn_show_keyboard_pad">لوحة الالتقاط والاختبار</string>
+    <string name="btn_edit_commands_count">تعديل الأوامر (%1$d)</string>
+    <string name="btn_options">خيارات</string>
+
+    <string name="group_capture_pad">لوحة تسجيل المفاتيح ومعاينة التشغيل المباشر (العربية / الإنجليزية / الرموز)</string>
+    <string name="capture_pad_hint_recording">اكتب أدناه عبر لوحة الشاشة أو لوحة OTG/Bluetooth الخارجية لتسجيل الضغطات والتوقيت:</string>
+    <string name="capture_pad_hint_idle">اضغط تسجيل لالتقاط الكتابة أدناه، أو اضغط تشغيل/تكرار لاختبار المخرجات:</string>
+    <string name="capture_pad_placeholder">اكتب بالإنجليزية أو العربية أو الأرقام أو الرموز هنا...</string>
+    <string name="label_live_playback_output">مخرجات التشغيل المباشر:</string>
+
+    <string name="btn_new">جديد</string>
+    <string name="btn_rename">إعادة تسمية</string>
+    <string name="btn_import">استيراد</string>
+    <string name="btn_export">تصدير</string>
+    <string name="col_record_name">اسم التسجيل</string>
+    <string name="col_record_location">موقع التسجيل</string>
+    <string name="empty_recordings_msg">لا توجد تسجيلات بعد. اضغط تسجيل أو جديد.</string>
+
+    <!-- Status Bar -->
+    <string name="status_ime_active">IME: نشط</string>
+    <string name="status_ime_ready">IME: جاهز</string>
+    <string name="status_ime_off">IME: متوقف</string>
+    <string name="status_service_on">الخدمة: مفعّلة</string>
+    <string name="status_service_off">الخدمة: متوقفة</string>
+
+    <!-- Window Caption Descriptions & Numeric Controls -->
+    <string name="cd_minimize_to_mini">تصغير إلى الوضع المصغّر</string>
+    <string name="cd_open_floating_window">فتح النافذة العائمة</string>
+    <string name="cd_close_window">إغلاق النافذة</string>
+    <string name="cd_increment">زيادة</string>
+    <string name="cd_decrement">إنقاص</string>
+
+    <!-- Floating Overlay Window -->
+    <string name="cd_restore_floating_window">استعادة النافذة العائمة</string>
+    <string name="cd_restore_window">استعادة النافذة</string>
+    <string name="cd_open_full_ui">فتح الواجهة الكاملة</string>
+    <string name="cd_minimize_to_dot">تصغير إلى نقطة</string>
+    <string name="cd_open_full_window">فتح النافذة الكاملة</string>
+    <string name="cd_close_floating">إغلاق النافذة العائمة</string>
+    <string name="cd_resize_floating">تغيير حجم النافذة العائمة</string>
+    <string name="overlay_macro_summary">%1$s (%2$d مفتاح)</string>
+    <string name="overlay_speed_mode">وضع السرعة</string>
+    <string name="overlay_custom_ms_btn">تخصيص ms</string>
+    <string name="overlay_delay_ms_label">التأخير (ms):</string>
+    <string name="overlay_telemetry_line">مطلوب %1$s • مقاس %2$s [%3$s] • حروف:%4$d IME:%5$d Acc:%6$d (%7$dms)</string>
+    <string name="overlay_telemetry_ms_g">%1$sms/حرف</string>
+    <string name="overlay_telemetry_x_k">%1$sX (%2$sms/مفتاح)</string>
+    <string name="overlay_capture_active">التقاط IME نشط (اضغط إلغاء التركيز للكتابة في التطبيقات)</string>
+    <string name="overlay_capture_inactive">اضغط تفعيل الإدخال للكتابة هنا</string>
+    <string name="overlay_btn_unfocus">إلغاء التركيز</string>
+    <string name="overlay_btn_enable_input">تفعيل الإدخال</string>
+
+    <!-- Options Dialog -->
+    <string name="options_title">خيارات</string>
+    <string name="cd_close_options">إغلاق الخيارات</string>
+    <string name="group_record_directory">مجلد التسجيل</string>
+    <string name="group_hotkey_setting">إعدادات مفاتيح الاختصار</string>
+    <string name="hotkey_start_recording">بدء التسجيل:</string>
+    <string name="hotkey_stop_recording">إيقاف التسجيل:</string>
+    <string name="hotkey_start_repeating">بدء التكرار:</string>
+    <string name="hotkey_stop_repeating">إيقاف التكرار:</string>
+    <string name="hotkey_pause_repeating">إيقاف التكرار مؤقتًا:</string>
+    <string name="btn_configure_all_shortcuts">تهيئة جميع الاختصارات الـ 12 واختبار OTG...</string>
+    <string name="group_whatsapp_enter_layout">مفتاح Enter في WhatsApp وتخطيط .rsmk</string>
+    <string name="label_enter_key_behavior">مفتاح Enter في WhatsApp / Telegram:</string>
+    <string name="label_windows_rsmk_layout">تخطيط مفاتيح Windows .rsmk الفعلي (VK):</string>
+    <string name="enter_behavior_send">إرسال الرسالة (Shift+Enter = سطر جديد)</string>
+    <string name="enter_behavior_newline">إدراج سطر جديد (Ctrl+Enter = إرسال)</string>
+    <string name="layout_auto_detect">كشف تلقائي (AR / EN)</string>
+    <string name="layout_arabic_101">العربية (101) — Arabic</string>
+    <string name="layout_english_us">الإنجليزية (US)</string>
+    <string name="group_general">عام</string>
+    <string name="chk_do_not_stop_manual">عدم إيقاف التكرار عند الإدخال اليدوي من لوحة المفاتيح</string>
+    <string name="chk_do_not_show_progress">عدم إظهار نافذة التقدم أثناء التكرار</string>
+    <string name="label_pre_start_delay">تأخير ما قبل البدء (ms):</string>
+
+    <!-- Recording Editor Screen -->
+    <string name="editor_title_format">محرر التسجيل — %1$s</string>
+    <string name="editor_subtitle_format">%1$d حدث لوحة مفاتيح • الإجمالي %2$d ms</string>
+    <string name="editor_add_command">+ إضافة أمر</string>
+    <string name="editor_select_all">تحديد الكل</string>
+    <string name="editor_deselect_all">إلغاء التحديد</string>
+    <string name="editor_copy_selected">نسخ المحدد (%1$d)</string>
+    <string name="editor_set_delay">تعيين التأخير (%1$d)</string>
+    <string name="editor_delete_selected">حذف (%1$d)</string>
+    <string name="editor_col_sel">تحديد</string>
+    <string name="editor_col_key_text">المفتاح / النص</string>
+    <string name="editor_col_delay">التأخير</string>
+    <string name="editor_col_actions">الإجراءات</string>
+    <string name="editor_empty_msg">لا توجد أوامر في هذا التسجيل. اضغط \'+ إضافة أمر\' أو سجّل مفاتيح.</string>
+    <string name="editor_row_type">كتابة: \"%1$s\"</string>
+    <string name="editor_row_key">مفتاح: %1$s</string>
+    <string name="editor_row_shortcut">اختصار: %1$s</string>
+    <string name="editor_row_wait_delay">انتظار تأخير</string>
+    <string name="editor_row_timestamp">عند %1$d ms • %2$s</string>
+    <string name="editor_row_delay_ms">%1$d ms</string>
+    <string name="cd_move_up">تحريك لأعلى</string>
+    <string name="cd_move_down">تحريك لأسفل</string>
+    <string name="editor_batch_delay_title">تعيين التأخير لـ %1$d أمر محدد</string>
+    <string name="editor_edit_command_title">تعديل الأمر (%1$s)</string>
+    <string name="editor_label_text_char">النص / الحرف:</string>
+    <string name="editor_label_delay_before">التأخير قبل الأمر (ms):</string>
+    <string name="editor_add_dialog_title">إضافة أمر لوحة مفاتيح</string>
+    <string name="editor_add_mode_text">كتابة نص (العربية / الإنجليزية / الرموز)</string>
+    <string name="editor_add_mode_special">مفتاح خاص (Enter, Space, Tab, الأسهم...)</string>
+    <string name="editor_add_mode_shortcut">اختصار لوحة مفاتيح (Ctrl / Alt / Shift + مفتاح)</string>
+    <string name="editor_add_mode_delay">تأخير / انتظار فقط</string>
+    <string name="editor_add_text_placeholder">أدخل النص للكتابة (يُقسّم حرفًا بحرف)...</string>
+    <string name="editor_add_key_char_label">المفتاح (A-Z, 0-9):</string>
+    <string name="action_type_text">نص</string>
+    <string name="action_type_special">مفتاح خاص</string>
+    <string name="action_type_shortcut">اختصار</string>
+    <string name="action_type_delay">تأخير</string>
+
+    <!-- Special Key Names in Add Command Dialog -->
+    <string name="special_key_enter_send">Enter (إرسال)</string>
+    <string name="special_key_shift_enter">Shift + Enter (سطر جديد)</string>
+    <string name="special_key_space">Space (مسافة)</string>
+    <string name="special_key_tab">Tab</string>
+    <string name="special_key_backspace">Backspace (حذف للخلف)</string>
+    <string name="special_key_arrow_up">سهم لأعلى</string>
+    <string name="special_key_arrow_down">سهم لأسفل</string>
+    <string name="special_key_arrow_left">سهم لليسار</string>
+    <string name="special_key_arrow_right">سهم لليمين</string>
+    <string name="special_key_home">Home (البداية)</string>
+    <string name="special_key_end">End (النهاية)</string>
+    <string name="special_key_page_up">Page Up</string>
+    <string name="special_key_page_down">Page Down</string>
+    <string name="special_key_delete">Delete (حذف)</string>
+    <string name="special_key_escape">Escape (هروب)</string>
+
+    <!-- Shortcuts Settings Screen -->
+    <string name="shortcuts_title">إعدادات اختصارات لوحة المفاتيح</string>
+    <string name="shortcuts_restore_defaults">استعادة الافتراضي</string>
+    <string name="group_ext_keyboard_status">حالة لوحة المفاتيح الخارجية (USB OTG / Bluetooth)</string>
+    <string name="shortcuts_no_ext_kb">لم يتم اكتشاف لوحة مفاتيح USB OTG أو Bluetooth خارجية.</string>
+    <string name="shortcuts_connect_ext_hint">وصّل لوحة مفاتيح USB OTG أو Bluetooth ثم اضغط تحديث.</string>
+    <string name="shortcuts_acc_warning">فعّل خدمة إمكانية الوصول لتعمل اختصارات OTG/Bluetooth أثناء استخدام WhatsApp أو التطبيقات الأخرى.</string>
+    <string name="shortcuts_listening_banner">جاري انتظار ضغطة مفتاح خارجي: %1$s</string>
+    <string name="shortcuts_listening_hint">اضغط أي مفتاح أو تركيبة مفاتيح (مثل Ctrl + F1 أو Alt + F2 أو Ctrl + Shift + R أو F1..F12 أو Enter أو Space أو الأسهم)...</string>
+    <string name="group_shortcut_tester">أداة فحص الاختصارات (فاحص مفاتيح OTG / Bluetooth المباشر)</string>
+    <string name="tester_connected_kb">لوحة المفاتيح المتصلة:</string>
+    <string name="tester_last_key">آخر مفتاح مضغوط:</string>
+    <string name="tester_last_key_value">%1$s (رمز %2$d)</string>
+    <string name="tester_modifier_state">حالة مفاتيح التعديل:</string>
+    <string name="tester_detected_shortcut">الاختصار المكتشف:</string>
+    <string name="tester_matched_function">الوظيفة المطابقة:</string>
+    <string name="tester_test_trigger">اختبار التشغيل: %1$s</string>
+    <string name="shortcuts_assigned_header">اختصارات التحكم المعيّنة (12 وظيفة)</string>
+    <string name="shortcuts_press_key">اضغط مفتاحًا...</string>
+    <string name="cd_compat_warning">تحذير توافق</string>
+    <string name="shortcuts_ready">جاهز</string>
+    <string name="shortcuts_listening_btn">بانتظار المفتاح...</string>
+    <string name="shortcuts_assign_btn">تعيين اختصار</string>
+    <string name="shortcuts_conflict_title">تم اكتشاف تعارض في الاختصار</string>
+    <string name="shortcuts_conflict_body">\"%1$s\" معيّن بالفعل للوظيفة \"%2$s\".\n\nهل تريد تعيينه للوظيفة \"%3$s\" وإلغاء التعيين السابق؟</string>
+
+    <!-- 12 Shortcut Action Titles & Descriptions -->
+    <string name="shortcut_start_rec_title">بدء التسجيل</string>
+    <string name="shortcut_start_rec_desc">بدء التقاط إجراءات لوحة المفاتيح</string>
+    <string name="shortcut_pause_rec_title">إيقاف التسجيل مؤقتًا</string>
+    <string name="shortcut_pause_rec_desc">إيقاف التقاط لوحة المفاتيح مؤقتًا</string>
+    <string name="shortcut_resume_rec_title">استئناف التسجيل</string>
+    <string name="shortcut_resume_rec_desc">متابعة التقاط لوحة المفاتيح المتوقف مؤقتًا</string>
+    <string name="shortcut_stop_rec_title">إيقاف التسجيل</string>
+    <string name="shortcut_stop_rec_desc">إنهاء التسجيل الحالي وحفظه</string>
+    <string name="shortcut_start_play_title">بدء التشغيل</string>
+    <string name="shortcut_start_play_desc">تشغيل التسجيل المحدد مرة واحدة</string>
+    <string name="shortcut_pause_play_title">إيقاف التشغيل مؤقتًا</string>
+    <string name="shortcut_pause_play_desc">إيقاف التشغيل الجاري مؤقتًا</string>
+    <string name="shortcut_resume_play_title">استئناف التشغيل</string>
+    <string name="shortcut_resume_play_desc">متابعة التشغيل المتوقف مؤقتًا</string>
+    <string name="shortcut_stop_play_title">إيقاف التشغيل</string>
+    <string name="shortcut_stop_play_desc">إيقاف التشغيل النشط فورًا</string>
+    <string name="shortcut_repeat_play_title">تكرار التشغيل</string>
+    <string name="shortcut_repeat_play_desc">بدء تشغيل التكرار التلقائي</string>
+    <string name="shortcut_toggle_float_title">إظهار / إخفاء النافذة العائمة</string>
+    <string name="shortcut_toggle_float_desc">تبديل حالة النافذة العائمة</string>
+    <string name="shortcut_minimize_title">تصغير النافذة</string>
+    <string name="shortcut_minimize_desc">تحويل النافذة العائمة إلى الوضع المصغّر</string>
+    <string name="shortcut_restore_title">استعادة النافذة</string>
+    <string name="shortcut_restore_desc">توسيع الوضع المصغّر أو إظهار النافذة الرئيسية</string>
+
+    <!-- Shortcut Compatibility & Key Tester Localized Strings -->
+    <string name="key_unassigned">غير معيّن</string>
+    <string name="kb_none_detected">غير متصل</string>
+    <string name="kb_hardware_system">لوحة مفاتيح فعلية / النظام</string>
+    <string name="kb_conn_bluetooth">Bluetooth</string>
+    <string name="kb_conn_usb_otg">USB OTG / خارجية</string>
+    <string name="kb_conn_builtin">لوحة مدمجة</string>
+    <string name="kb_conn_external">لوحة خارجية</string>
+    <string name="kb_conn_virtual">افتراضية / داخل التطبيق</string>
+    <string name="kb_ext_numbered">لوحة مفاتيح خارجية #%1$d</string>
+    <string name="compat_unassigned">لم يتم تعيين اختصار</string>
+    <string name="compat_press_alongside">اضغط مفتاحًا آخر مع مفتاح التعديل...</string>
+    <string name="compat_warn_meta">يعترض نظام Android غالبًا مفاتيح Meta/Win/Cmd على مستوى النظام.</string>
+    <string name="compat_warn_alt_tab">الاختصار Alt + Tab محجوز بواسطة نظام Android للتبديل بين التطبيقات.</string>
+    <string name="compat_warn_ctrl_alt_del">قد يعترض نظام التشغيل الاختصار Ctrl + Alt + Delete.</string>
+    <string name="compat_warn_system_nav">لا يمكن تجاوز مفاتيح التنقل أو التشغيل الخاصة بالنظام بشكل موثوق.</string>
+    <string name="compat_warn_single_printable">تعيين حرف منفرد دون Ctrl/Alt/Shift سيعيق الكتابة العادية عند التفعيل.</string>
+    <string name="compat_supported">مدعوم عبر USB OTG / Bluetooth مع تفعيل خدمة إمكانية الوصول.</string>
+
+    <!-- System Guide & RSMK Dialogs -->
+    <string name="guide_title">دليل الأذونات وإعداد Android</string>
+    <string name="guide_sec1_title">1. الأذونات المطلوبة</string>
+    <string name="guide_sec1_body">• الظهور فوق التطبيقات الأخرى (SYSTEM_ALERT_WINDOW): مطلوب للنافذة العائمة والوضع المصغّر.\n• خدمة إمكانية الوصول (BIND_ACCESSIBILITY_SERVICE): مطلوبة لاختصارات USB OTG / Bluetooth الخارجية عبر التطبيقات وتشغيل الكتابة والمفاتيح تلقائيًا في WhatsApp وTelegram والتطبيقات الأخرى.\n• الخدمة الأمامية والإشعارات: تحافظ على بقاء النافذة العائمة والوضع المصغّر نشطين فوق التطبيقات.\n• إطار الوصول للتخزين (SAF): يُستخدم للاستيراد والتصدير دون طلب أذونات تخزين شاملة.</string>
+    <string name="guide_sec2_title">2. حدود نظام Android والخصوصية</string>
+    <string name="guide_sec2_body">• لوحات المفاتيح الخارجية USB OTG / Bluetooth: يتم التقاط أحداث المفاتيح الفيزيائية والاختصارات المركّبة (مثل Ctrl+1 وCtrl+F1) عبر التطبيقات عند تفعيل إمكانية الوصول.\n• الاختصارات المحجوزة للنظام: يتم اعتراض اختصارات مثل Alt+Tab ومفاتيح Meta/Win والطاقة والصوت بواسطة نظام Android قبل وصولها لأي تطبيق.\n• لوحة المفاتيح البرمجية على الشاشة (IME): يمنع Android التطبيقات في الخلفية من قراءة نقرات لوحة Gboard في التطبيقات الأخرى. استخدم لوحة الالتقاط بالتطبيق أو لوحة الإدخال العائمة لتسجيل لوحة الشاشة.\n• التشغيل في WhatsApp وTelegram: يعتمد على أدوات إمكانية الوصول أو Fast IME (ولا يتم الوصول إلى حقول كلمات المرور أو تسجيلها إطلاقًا).</string>
+    <string name="guide_sec3_title">3. حالة التفعيل السريع</string>
+    <string name="guide_acc_status">خدمة إمكانية الوصول: %1$s</string>
+    <string name="state_enabled_upper">مفعّلة</string>
+    <string name="state_disabled_upper">معطّلة</string>
+    <string name="btn_open_settings">فتح الإعدادات</string>
+    <string name="guide_overlay_status">الظهور فوق التطبيقات: %1$s</string>
+    <string name="state_granted_upper">ممنوح</string>
+    <string name="state_not_granted_upper">غير ممنوح</string>
+    <string name="btn_grant_overlay">منح الإذن</string>
+    <string name="guide_ime_active">لوحة الماكرو السريعة IME: نشطة</string>
+    <string name="guide_ime_enabled">لوحة الماكرو السريعة IME: مفعّلة</string>
+    <string name="guide_ime_disabled">لوحة الماكرو السريعة IME: معطّلة</string>
+    <string name="btn_switch_keyboard">تبديل لوحة المفاتيح</string>
+
+    <string name="rsmk_inspector_title">فاحص ملفات Windows .rsmk الثنائية</string>
+    <string name="rsmk_inspector_readonly_group">تحليل الملف للقراءة فقط (الأصل غير معدّل)</string>
+    <string name="rsmk_inspector_file">الملف: %1$s (%2$d بايت)</string>
+    <string name="rsmk_inspector_structure">البنية: %1$s</string>
+    <string name="rsmk_inspector_hex_label">عرض Hex (حتى 2 كيلوبايت):</string>
+    <string name="rsmk_inspector_copied">تم نسخ تقرير Hex!</string>
+    <string name="rsmk_inspector_copy">نسخ تقرير Hex</string>
+    <string name="rsmk_inspector_unrecognized_group">تنسيق ثنائي غير معروف (دون تخمين)</string>
+    <string name="rsmk_inspector_unrecognized_body">لم يتطابق هذا الملف مع ملف ثنائي صالح بصيغة RobotSoft .rsmk (v1/v2) أو Android JSON أو أرشيف ZIP أو ملف نصي Base64 أو تفريغ HEX. لم يتم إجراء أي تحويل وهمي بالاعتماد على الامتداد فقط ولم يتم تعديل ملفك الأصلي.\n\n• الصيغ المدعومة: Windows .rsmk (v1 وv2)، أرشيفات .zip التي تحتوي على .rsmk، ملفات .txt المرمّزة بـ Base64، أو نصوص HEX.</string>
+    <string name="btn_import_another">استيراد ملف آخر...</string>
+
+    <string name="rsmk_import_title">تم استيراد Windows .rsmk (للقراءة فقط)</string>
+    <string name="rsmk_import_summary_group">ملخص التحليل الثنائي</string>
+    <string name="rsmk_import_direct_binary">ملف ثنائي مباشر .rsmk</string>
+    <string name="rsmk_import_summary_body">التسجيل: %1$s\nالمصدر: %2$s (%3$s)\nالصيغة: RobotSoft RSMK v%4$d (سجلات %5$dB @ 0x%6$s، %7$d بايت)\nتخطيط لوحة المفاتيح: %8$s\nالسجلات الخام: %9$d (KeyDown=%10$d، KeyUp=%11$d)\nالأوامر المحوّلة: %12$d (الاختصارات=%13$d)\nأحداث الماوس / غير المفاتيح المتخطاة: %14$d\nالمدة الأصلية المحفوظة: %15$s ث (%16$d ms)</string>
+    <string name="rsmk_import_unmapped_vk">أكواد Windows VK غير المعرّفة التي تم تخطيها: %1$s</string>
+    <string name="rsmk_import_layout_group">تخطيط مفاتيح VK والمعاينة المفكّكة</string>
+    <string name="rsmk_import_layout_hint">تخزّن ملفات .rsmk أكواد Windows VK_* الفيزيائية. اختر التخطيط لإعادة المطابقة العربية أو الإنجليزية بدقة:</string>
+    <string name="btn_edit_commands">تعديل الأوامر</string>
+    <string name="btn_ready_ok">جاهز / موافق</string>
+
+    <string name="rename_dialog_title">إعادة تسمية التسجيل</string>
+    <string name="rename_dialog_placeholder">اسم التسجيل...</string>
+
+    <!-- MainActivity Toasts & File Errors -->
+    <string name="toast_file_read_error">تعذرت قراءة الملف المحدد \'%1$s\': %2$s</string>
+    <string name="err_permission_denied">تم رفض الإذن</string>
+    <string name="err_empty_stream">أرجع مزوّد الملفات دفق بيانات فارغًا.</string>
+    <string name="toast_file_empty">الملف المحدد \'%1$s\' فارغ (0 بايت).</string>
+    <string name="toast_imported_android">تم استيراد \'%1$s\' (%2$d مفتاح)</string>
+    <string name="toast_imported_windows">تم استيراد Windows .rsmk v%1$d \'%2$s\' (%3$d مفتاح)</string>
+    <string name="toast_exported_json">تم تصدير التسجيل (.rsmk JSON)</string>
+    <string name="toast_export_failed">فشل التصدير: %1$s</string>
+    <string name="toast_exported_binary">تم تصدير Windows .rsmk v%1$d (%2$d مفتاح، %3$d بايت)</string>
+    <string name="toast_binary_export_failed">فشل التصدير الثنائي: %1$s</string>
+    <string name="toast_allow_overlay_perm">يرجى السماح بإذن \"الظهور فوق التطبيقات الأخرى\" للنافذة العائمة</string>
+    <string name="toast_enable_accessibility_perm">يرجى تفعيل \"خدمة مسجل الماوس ولوحة المفاتيح\" في إمكانية الوصول</string>
+    <string name="toast_enable_ime_perm">فعّل \"لوحة المفاتيح السريعة للماكرو (AR/EN)\" ثم اخترها كلوحة مفاتيح نشطة لأقصى سرعة تشغيل</string>
+
+    <!-- MacroEngine Status & Toasts -->
+    <string name="status_ready_keyboard_only">جاهز (وضع لوحة المفاتيح فقط)</string>
+    <string name="status_selected_macro">المحدد: %1$s (%2$d مفتاح)</string>
+    <string name="status_created_macro">تم إنشاء: %1$s</string>
+    <string name="status_saved_macro">تم حفظ: %1$s (%2$d مفتاح)</string>
+    <string name="toast_saved_macro">تم حفظ %1$s</string>
+    <string name="status_saved_as_macro">تم الحفظ باسم: %1$s</string>
+    <string name="status_renamed_to">تمت إعادة التسمية إلى %1$s</string>
+    <string name="status_recording_deleted">تم حذف التسجيل</string>
+    <string name="status_imported_json">تم الاستيراد: %1$s (%2$d أمر)</string>
+    <string name="status_imported_android">تم استيراد تسجيل Android: %1$s (%2$d أمر)</string>
+    <string name="status_imported_windows">تم استيراد Windows .rsmk v%1$d (%2$s): %3$s (%4$d مفتاح، تم تخطي %5$d ماوس)</string>
+    <string name="status_remapped_windows">أُعيدت مطابقة \'%1$s\' باستخدام %2$s (%3$d مفتاح)</string>
+    <string name="status_recording_started">جاري تسجيل أحداث لوحة المفاتيح...</string>
+    <string name="toast_recording_started">بدأ التسجيل</string>
+    <string name="status_recording_paused">تم إيقاف التسجيل مؤقتًا (%1$d مفتاح)</string>
+    <string name="toast_recording_paused">توقف التسجيل مؤقتًا</string>
+    <string name="status_recording_resumed">تم استئناف التسجيل...</string>
+    <string name="toast_recording_resumed">استُؤنف التسجيل</string>
+    <string name="status_recording_stopped">توقف التسجيل (تم حفظ %1$d مفتاح)</string>
+    <string name="toast_recording_stopped">تم إيقاف التسجيل وحفظه</string>
+    <string name="status_recording_progress">جاري التسجيل... (%1$d مفتاح)</string>
+    <string name="status_playback_paused">توقف التشغيل مؤقتًا (خطوة %1$d)</string>
+    <string name="toast_playback_paused">توقف التشغيل مؤقتًا</string>
+    <string name="status_playback_resumed">تم استئناف التشغيل</string>
+    <string name="toast_playback_resumed">استُؤنف التشغيل</string>
+    <string name="status_playback_stopped">توقف التشغيل</string>
+    <string name="status_no_commands">لا توجد أوامر لوحة مفاتيح مسجلة للتشغيل.</string>
+    <string name="toast_no_commands">سجّل أو أضف أوامر لوحة مفاتيح أولًا</string>
+    <string name="status_prestart_delay">سيبدأ خلال %1$dms...</string>
+    <string name="status_playing_step">تشغيل #%1$d • مفتاح %2$d/%3$d: %4$s (%5$s%6$s)</string>
+    <string name="status_playing_step_no_path">تشغيل #%1$d • مفتاح %2$d/%3$d: %4$s (%5$s)</string>
+    <string name="status_waiting_repeat">انتظار %1$dms قبل التكرار #%2$d...</string>
+    <string name="status_playback_finished_single">اكتمل التشغيل (دورة واحدة • المُقاس %1$sX • المتوسط %2$sms/مفتاح (%3$dms))</string>
+    <string name="status_playback_finished_multi">اكتمل التشغيل (%1$d دورات • المُقاس %2$sX • المتوسط %3$sms/مفتاح (%4$dms))</string>
+    <string name="toast_playback_completed">اكتمل التشغيل (%1$dx)</string>
+    <string name="status_stopped_manual">توقف بسبب الإدخال اليدوي من لوحة المفاتيح</string>
+
+    <!-- Engine Execution Paths & Safety Stop Messages -->
+    <string name="exec_path_idle">خامل</string>
+    <string name="exec_path_starting">جاري البدء</string>
+    <string name="exec_path_delay">تأخير</string>
+    <string name="exec_path_custom_hook">ربط مخصّص</string>
+    <string name="exec_path_key_by_key">مفتاح بمفتاح</string>
+    <string name="exec_path_hybrid_ime">Hybrid IME (1-by-1)</string>
+    <string name="exec_path_fast_ime">RSMKFastIME (1-by-1)</string>
+    <string name="exec_path_fast_ime_focus_changed">RSMKFastIME (تغيّر التركيز)</string>
+    <string name="exec_path_fast_ime_disconnected">RSMKFastIME (مفصول)</string>
+    <string name="exec_path_fast_ime_lost">RSMKFastIME (فُقد الاتصال)</string>
+    <string name="exec_path_blocked_password">محظور (حقل كلمة مرور)</string>
+    <string name="exec_path_acc_fallback">إمكانية الوصول البديلة (1-by-1)</string>
+    <string name="exec_path_acc">إمكانية الوصول (1-by-1)</string>
+    <string name="exec_path_in_app_preview">معاينة داخل التطبيق</string>
+    <string name="exec_path_no_target">لا يوجد هدف</string>
+
+    <string name="stop_reason_password">توقف بأمان: تم اكتشاف حقل كلمة مرور.</string>
+    <string name="stop_reason_focus_changed">توقف بأمان: تغيّر تركيز حقل الإدخال بين التطبيقات.</string>
+    <string name="stop_reason_focus_changed_apps">توقف بأمان: تغيّر تركيز المحرر من \'%1$s\' إلى \'%2$s\'.</string>
+    <string name="stop_reason_ic_rejected">توقف بأمان: رفض حقل الإدخال الهدف استقبال النص.</string>
+    <string name="stop_reason_ic_rejected_char">توقف بأمان: رفض InputConnection الوحدة الحرفية \'%1$s\'.</string>
+    <string name="stop_reason_dispatch_failed">توقف بأمان: تعذر إرسال الأمر.</string>
+    <string name="stop_reason_dispatch_failed_cmd">توقف بأمان: فشل إرسال \'%1$s\' (%2$s).</string>
+    <string name="stop_reason_ic_lost">توقف بأمان: فُقد اتصال InputConnection أثناء التشغيل.</string>
+    <string name="stop_reason_no_target">توقف بأمان: لا يوجد اتصال InputConnection نشط أو هدف إمكانية وصول.</string>
+
+    <string name="kb_name_with_conn">%1$s [%2$s]</string>
+    <string name="kb_name_with_conn_parens">%1$s (%2$s)</string>
+    <string name="overlay_multiplier_btn">1X–50X</string>
+    <string name="trackbar_unit_ms">%1$d ms</string>
+    <string name="trackbar_unit_ms_compact">%1$dms</string>
+    <string name="rsmk_container_base64">Base64: %1$s</string>
+    <string name="rsmk_container_hex">HEX: %1$s</string>
+    <string name="rsmk_container_zip">ZIP: %1$s</string>
+
+    <!-- RSMK Parser & Compatibility Localized Messages -->
+    <string name="rsmk_err_empty">الملف فارغ (0 بايت).</string>
+    <string name="rsmk_err_depth">تم تجاوز الحد الأقصى لعمق الحاويات المتداخلة.</string>
+    <string name="rsmk_err_depth_num">تم تجاوز الحد الأقصى لعمق الحاويات المتداخلة (%1$d).</string>
+    <string name="rsmk_err_missing_magic">ترويسة RSMK الثنائية السحرية مفقودة.</string>
+    <string name="rsmk_err_too_short">الملف قصير جدًا ليكون تسجيل Windows .rsmk صالحًا.</string>
+    <string name="rsmk_err_too_short_bytes">الملف قصير جدًا (%1$d بايت) ليكون تسجيل Windows .rsmk صالحًا.</string>
+    <string name="rsmk_err_unsupported_version">إصدار ملف Windows .rsmk الثنائي غير مدعوم.</string>
+    <string name="rsmk_err_unsupported_version_num">إصدار Windows .rsmk الثنائي غير مدعوم: v%1$d (المدعوم: v1 وv2).</string>
+    <string name="rsmk_err_no_record_block">تعذر العثور على كتلة سجلات أحداث صالحة (قد يكون الملف مبتورًا أو تالفًا).</string>
+    <string name="rsmk_err_no_record_block_ver">تعذر العثور على كتلة سجلات v%1$d صالحة داخل \'%2$s\' (%3$d بايت). قد يكون الملف مبتورًا أو تالفًا.</string>
+    <string name="rsmk_err_stream_alignment">محاذاة دفق أحداث .rsmk غير صالحة.</string>
+    <string name="rsmk_err_stream_alignment_ver">محاذاة دفق أحداث .rsmk v%1$d غير صالحة (payload=%2$d، span=%3$d بايت).</string>
+    <string name="rsmk_err_zero_keyboard_cmds">تم تحليل Windows .rsmk، لكنه يحتوي على 0 أمر لوحة مفاتيح للاستيراد.</string>
+    <string name="rsmk_err_zero_keyboard_cmds_ver">تم تحليل Windows .rsmk v%1$d (%2$d سجل، تم تجاهل %3$d حدث ماوس/غير مفاتيح)، لكنه يحتوي على 0 أمر لوحة مفاتيح للاستيراد.</string>
+    <string name="rsmk_err_unsupported_format">صيغة ملف غير مدعومة: ليس ملف Windows .rsmk ثنائي صالحًا أو Android JSON أو أرشيف ZIP أو Base64 .txt أو HEX.</string>
+    <string name="rsmk_err_zip_extract">فشل استخراج أرشيف ZIP (ملف ZIP تالف أو مشفّر).</string>
+    <string name="rsmk_err_zip_extract_file">فشل استخراج أرشيف ZIP \'%1$s\': %2$s.</string>
+    <string name="rsmk_err_zip_corrupt_encrypted">ملف ZIP تالف أو مشفّر</string>
+    <string name="rsmk_err_zip_empty">لا يحتوي أرشيف ZIP على ملفات تسجيل .rsmk أو .json أو .hex أو .txt.</string>
+    <string name="rsmk_err_zip_empty_file">لا يحتوي أرشيف ZIP \'%1$s\' على ملفات تسجيل .rsmk أو .json أو .hex أو .txt.</string>
+    <string name="rsmk_err_zip_no_supported">لم يتم العثور على تسجيل مدعوم داخل أرشيف ZIP.</string>
+    <string name="rsmk_err_zip_no_supported_file">لم يتم العثور على تسجيل مدعوم داخل أرشيف ZIP \'%1$s\'.</string>
+
+    <string name="rsmk_hint_zip">تم اكتشاف ترويسة حاوية ZIP / PK (50 4B)</string>
+    <string name="rsmk_hint_utf16">تم اكتشاف علامة UTF-16 LE BOM (FF FE)</string>
+    <string name="rsmk_hint_ascii">توقيع ترويسة ASCII</string>
+    <string name="rsmk_hint_ascii_sig">توقيع ترويسة ASCII: \"%1$s\"</string>
+    <string name="rsmk_hint_binary">حاوية ثنائية (إجمالي %1$d بايت)</string>
+</resources>

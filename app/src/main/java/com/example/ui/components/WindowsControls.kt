@@ -51,12 +51,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.WinPalette
 
 @Composable
@@ -117,7 +119,7 @@ fun WindowsTitleBar(
         )
         CaptionButton(
             tag = "title_minimize_btn",
-            contentDescription = "Minimize to Mini Mode",
+            contentDescription = stringResource(R.string.cd_minimize_to_mini),
             onClick = onMinimizeToMini
         ) {
             Icon(
@@ -129,7 +131,7 @@ fun WindowsTitleBar(
         }
         CaptionButton(
             tag = "title_float_btn",
-            contentDescription = "Open Floating Window",
+            contentDescription = stringResource(R.string.cd_open_floating_window),
             onClick = onToggleFloat
         ) {
             Icon(
@@ -141,7 +143,7 @@ fun WindowsTitleBar(
         }
         CaptionButton(
             tag = "title_close_btn",
-            contentDescription = "Close Window",
+            contentDescription = stringResource(R.string.cd_close_window),
             isClose = true,
             onClick = onCloseOrExit
         ) {
@@ -416,7 +418,7 @@ fun WindowsNumericUpDown(
             ) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowUp,
-                    contentDescription = "Increment",
+                    contentDescription = stringResource(R.string.cd_increment),
                     tint = if (enabled) WinPalette.TextPrimary else WinPalette.TextDisabled,
                     modifier = Modifier.size(13.dp)
                 )
@@ -438,7 +440,7 @@ fun WindowsNumericUpDown(
             ) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Decrement",
+                    contentDescription = stringResource(R.string.cd_decrement),
                     tint = if (enabled) WinPalette.TextPrimary else WinPalette.TextDisabled,
                     modifier = Modifier.size(13.dp)
                 )
@@ -534,9 +536,9 @@ fun WindowsTrackBar(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     testTag: String = "",
-    leftLabel: String = "Slow",
-    centerLabel: String = "Normal",
-    rightLabel: String = "Fast",
+    leftLabel: String = stringResource(R.string.trackbar_slow),
+    centerLabel: String = stringResource(R.string.trackbar_normal),
+    rightLabel: String = stringResource(R.string.trackbar_fast),
     tickCount: Int = 10
 ) {
     val clamped = value.coerceIn(0f, 1f)

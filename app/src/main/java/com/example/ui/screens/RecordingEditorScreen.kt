@@ -46,11 +46,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.R
 import com.example.data.model.KeyActionType
 import com.example.data.model.KeyboardCommand
 import com.example.data.model.MacroRecording
@@ -61,6 +63,7 @@ import com.example.ui.components.WindowsDropdownBox
 import com.example.ui.components.WindowsNumericUpDown
 import com.example.ui.components.WindowsRadioButton
 import com.example.ui.components.WindowsTextBox
+import com.example.ui.localizedLabel
 import com.example.ui.theme.WinPalette
 import java.util.UUID
 
@@ -105,7 +108,7 @@ fun RecordingEditorScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             WindowsButton(
-                text = "Back",
+                text = stringResource(R.string.action_back),
                 onClick = onBack,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 testTag = "editor_back_btn"
@@ -113,7 +116,7 @@ fun RecordingEditorScreen(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Recording Editor — ${recording.name}",
+                    text = stringResource(R.string.editor_title_format, recording.name),
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = WinPalette.TitleBarText,
@@ -121,7 +124,11 @@ fun RecordingEditorScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${commands.size} keyboard events • Total ${commands.sumOf { it.delayBeforeMs }} ms",
+                    text = stringResource(
+                        R.string.editor_subtitle_format,
+                        commands.size,
+                        commands.sumOf { it.delayBeforeMs }
+                    ),
                     fontSize = 11.sp,
                     color = WinPalette.TextSecondary
                 )
@@ -139,14 +146,18 @@ fun RecordingEditorScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             WindowsButton(
-                text = "+ Add Command",
+                text = stringResource(R.string.editor_add_command),
                 onClick = { showAddDialog = true },
                 isPrimary = true,
                 testTag = "editor_add_btn",
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             )
             WindowsButton(
-                text = if (selectedIds.size == commands.size && commands.isNotEmpty()) "Deselect All" else "Select All",
+                text = if (selectedIds.size == commands.size && commands.isNotEmpty()) {
+                    stringResource(R.string.editor_deselect_all)
+                } else {
+                    stringResource(R.string.editor_select_all)
+                },
                 onClick = {
                     selectedIds = if (selectedIds.size == commands.size) emptySet()
                     else commands.map { it.id }.toSet()
@@ -155,7 +166,7 @@ fun RecordingEditorScreen(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             )
             WindowsButton(
-                text = "Copy Selected (${selectedIds.size})",
+                text = stringResource(R.string.editor_copy_selected, selectedIds.size),
                 onClick = {
                     val clones = commands.filter { it.id in selectedIds }
                         .map { it.copy(id = UUID.randomUUID().toString()) }
@@ -166,13 +177,13 @@ fun RecordingEditorScreen(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             )
             WindowsButton(
-                text = "Set Delay (${selectedIds.size})",
+                text = stringResource(R.string.editor_set_delay, selectedIds.size),
                 onClick = { showBatchDelayDialog = true },
                 enabled = selectedIds.isNotEmpty(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             )
             WindowsButton(
-                text = "Delete (${selectedIds.size})",
+                text = stringResource(R.string.editor_delete_selected, selectedIds.size),
                 onClick = {
                     commit(commands.filterNot { it.id in selectedIds })
                     selectedIds = emptySet()
@@ -201,17 +212,17 @@ fun RecordingEditorScreen(
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Sel", fontSize = 11.5.sp, modifier = Modifier.width(30.dp), color = WinPalette.TextPrimary)
+                Text(stringResource(R.string.editor_col_sel), fontSize = 11.5.sp, modifier = Modifier.width(30.dp), color = WinPalette.TextPrimary)
                 Text("#", fontSize = 11.5.sp, modifier = Modifier.width(28.dp), color = WinPalette.TextPrimary)
-                Text("Key / Text", fontSize = 11.5.sp, modifier = Modifier.weight(1f), color = WinPalette.TextPrimary)
-                Text("Delay", fontSize = 11.5.sp, modifier = Modifier.width(62.dp), color = WinPalette.TextPrimary)
-                Text("Actions", fontSize = 11.5.sp, modifier = Modifier.width(126.dp), color = WinPalette.TextPrimary)
+                Text(stringResource(R.string.editor_col_key_text), fontSize = 11.5.sp, modifier = Modifier.weight(1f), color = WinPalette.TextPrimary)
+                Text(stringResource(R.string.editor_col_delay), fontSize = 11.5.sp, modifier = Modifier.width(62.dp), color = WinPalette.TextPrimary)
+                Text(stringResource(R.string.editor_col_actions), fontSize = 11.5.sp, modifier = Modifier.width(126.dp), color = WinPalette.TextPrimary)
             }
 
             if (commands.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        "No commands in this recording. Tap '+ Add Command' or Record keys.",
+                        stringResource(R.string.editor_empty_msg),
                         fontSize = 12.5.sp,
                         color = WinPalette.TextDisabled
                     )
@@ -245,10 +256,10 @@ fun RecordingEditorScreen(
                             )
                             Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
                                 val title = when (cmd.type) {
-                                    KeyActionType.TEXT_CHAR -> "Type: \"${cmd.textValue}\""
-                                    KeyActionType.SPECIAL_KEY -> "Key: ${cmd.keyLabel}"
-                                    KeyActionType.SHORTCUT -> "Shortcut: ${cmd.keyLabel}"
-                                    KeyActionType.DELAY -> "Wait Delay"
+                                    KeyActionType.TEXT_CHAR -> stringResource(R.string.editor_row_type, cmd.textValue)
+                                    KeyActionType.SPECIAL_KEY -> stringResource(R.string.editor_row_key, cmd.keyLabel)
+                                    KeyActionType.SHORTCUT -> stringResource(R.string.editor_row_shortcut, cmd.keyLabel)
+                                    KeyActionType.DELAY -> stringResource(R.string.editor_row_wait_delay)
                                 }
                                 Text(
                                     text = title,
@@ -259,13 +270,13 @@ fun RecordingEditorScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "At ${cmd.timestampMs} ms • ${cmd.type.name}",
+                                    text = stringResource(R.string.editor_row_timestamp, cmd.timestampMs, cmd.type.localizedLabel()),
                                     fontSize = 10.5.sp,
                                     color = WinPalette.TextSecondary
                                 )
                             }
                             Text(
-                                text = "${cmd.delayBeforeMs} ms",
+                                text = stringResource(R.string.editor_row_delay_ms, cmd.delayBeforeMs),
                                 fontSize = 11.5.sp,
                                 color = WinPalette.AccentBlue,
                                 modifier = Modifier.width(62.dp)
@@ -277,7 +288,7 @@ fun RecordingEditorScreen(
                             ) {
                                 SmallEditorIconBtn(
                                     icon = Icons.Default.ArrowUpward,
-                                    desc = "Move Up",
+                                    desc = stringResource(R.string.cd_move_up),
                                     enabled = index > 0
                                 ) {
                                     val mutable = commands.toMutableList()
@@ -287,7 +298,7 @@ fun RecordingEditorScreen(
                                 }
                                 SmallEditorIconBtn(
                                     icon = Icons.Default.ArrowDownward,
-                                    desc = "Move Down",
+                                    desc = stringResource(R.string.cd_move_down),
                                     enabled = index < commands.lastIndex
                                 ) {
                                     val mutable = commands.toMutableList()
@@ -297,13 +308,13 @@ fun RecordingEditorScreen(
                                 }
                                 SmallEditorIconBtn(
                                     icon = Icons.Default.Edit,
-                                    desc = "Edit"
+                                    desc = stringResource(R.string.action_edit)
                                 ) {
                                     editingCommand = cmd
                                 }
                                 SmallEditorIconBtn(
                                     icon = Icons.Default.ContentCopy,
-                                    desc = "Duplicate"
+                                    desc = stringResource(R.string.action_duplicate)
                                 ) {
                                     val mutable = commands.toMutableList()
                                     mutable.add(index + 1, cmd.copy(id = UUID.randomUUID().toString()))
@@ -311,7 +322,7 @@ fun RecordingEditorScreen(
                                 }
                                 SmallEditorIconBtn(
                                     icon = Icons.Default.Delete,
-                                    desc = "Delete",
+                                    desc = stringResource(R.string.action_delete),
                                     tint = WinPalette.RecordRed
                                 ) {
                                     commit(commands.filterNot { it.id == cmd.id })
@@ -353,17 +364,17 @@ fun RecordingEditorScreen(
                 border = BorderStroke(1.dp, WinPalette.TableOuterBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Set Delay for ${selectedIds.size} Selected Commands", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                    Text(stringResource(R.string.editor_batch_delay_title, selectedIds.size), fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Delay (ms):", fontSize = 13.sp)
+                        Text(stringResource(R.string.overlay_delay_ms_label), fontSize = 13.sp)
                         WindowsNumericUpDown(value = batchDelay, onValueChange = { batchDelay = it }, range = 0..60000, width = 90.dp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WindowsButton("Apply", onClick = {
+                        WindowsButton(stringResource(R.string.action_apply), onClick = {
                             commit(commands.map { if (it.id in selectedIds) it.copy(delayBeforeMs = batchDelay.toLong()) else it })
                             showBatchDelayDialog = false
                         }, isPrimary = true)
-                        WindowsButton("Cancel", onClick = { showBatchDelayDialog = false })
+                        WindowsButton(stringResource(R.string.action_cancel), onClick = { showBatchDelayDialog = false })
                     }
                 }
             }
@@ -411,24 +422,24 @@ private fun CommandEditDialog(
             border = BorderStroke(1.dp, WinPalette.TableOuterBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Edit Command (${initial.type.name})", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.editor_edit_command_title, initial.type.localizedLabel()), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 if (initial.type == KeyActionType.TEXT_CHAR) {
-                    Text("Text / Character:", fontSize = 12.5.sp)
+                    Text(stringResource(R.string.editor_label_text_char), fontSize = 12.5.sp)
                     WindowsTextBox(
                         value = textValue,
                         onValueChange = { textValue = it },
                         modifier = Modifier.fillMaxWidth().height(34.dp)
                     )
                 } else {
-                    Text("Key: ${initial.keyLabel}", fontSize = 13.sp, color = WinPalette.AccentBlue)
+                    Text(stringResource(R.string.editor_row_key, initial.keyLabel), fontSize = 13.sp, color = WinPalette.AccentBlue)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Delay before command (ms):", fontSize = 12.5.sp)
+                    Text(stringResource(R.string.editor_label_delay_before), fontSize = 12.5.sp)
                     WindowsNumericUpDown(value = delayMs, onValueChange = { delayMs = it }, range = 0..60000, width = 88.dp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     WindowsButton(
-                        text = "Save",
+                        text = stringResource(R.string.action_save),
                         isPrimary = true,
                         onClick = {
                             onSave(
@@ -440,12 +451,20 @@ private fun CommandEditDialog(
                             )
                         }
                     )
-                    WindowsButton("Cancel", onClick = onDismiss)
+                    WindowsButton(stringResource(R.string.action_cancel), onClick = onDismiss)
                 }
             }
         }
     }
 }
+
+private data class SpecialKeyOption(
+    val keyCode: Int,
+    val canonicalLabel: String,
+    val displayLabel: String,
+    val textValue: String,
+    val modifiers: Int = 0
+)
 
 @Composable
 private fun AddCommandDialog(
@@ -458,21 +477,21 @@ private fun AddCommandDialog(
     var specialExpanded by remember { mutableStateOf(false) }
 
     val specialKeys = listOf(
-        Triple(KeyEvent.KEYCODE_ENTER, "Enter (Send)", "\n"),
-        Triple(KeyEvent.KEYCODE_ENTER, "Shift + Enter (Newline)", "\n"),
-        Triple(KeyEvent.KEYCODE_SPACE, "Space", " "),
-        Triple(KeyEvent.KEYCODE_TAB, "Tab", "\t"),
-        Triple(KeyEvent.KEYCODE_DEL, "Backspace", ""),
-        Triple(KeyEvent.KEYCODE_DPAD_UP, "Arrow Up", ""),
-        Triple(KeyEvent.KEYCODE_DPAD_DOWN, "Arrow Down", ""),
-        Triple(KeyEvent.KEYCODE_DPAD_LEFT, "Arrow Left", ""),
-        Triple(KeyEvent.KEYCODE_DPAD_RIGHT, "Arrow Right", ""),
-        Triple(KeyEvent.KEYCODE_MOVE_HOME, "Home", ""),
-        Triple(KeyEvent.KEYCODE_MOVE_END, "End", ""),
-        Triple(KeyEvent.KEYCODE_PAGE_UP, "Page Up", ""),
-        Triple(KeyEvent.KEYCODE_PAGE_DOWN, "Page Down", ""),
-        Triple(KeyEvent.KEYCODE_FORWARD_DEL, "Delete", ""),
-        Triple(KeyEvent.KEYCODE_ESCAPE, "Escape", "")
+        SpecialKeyOption(KeyEvent.KEYCODE_ENTER, "Enter (Send)", stringResource(R.string.special_key_enter_send), "\n"),
+        SpecialKeyOption(KeyEvent.KEYCODE_ENTER, "Shift + Enter (Newline)", stringResource(R.string.special_key_shift_enter), "\n", KeyboardKeyMapper.MOD_SHIFT),
+        SpecialKeyOption(KeyEvent.KEYCODE_SPACE, "Space", stringResource(R.string.special_key_space), " "),
+        SpecialKeyOption(KeyEvent.KEYCODE_TAB, "Tab", stringResource(R.string.special_key_tab), "\t"),
+        SpecialKeyOption(KeyEvent.KEYCODE_DEL, "Backspace", stringResource(R.string.special_key_backspace), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_DPAD_UP, "Arrow Up", stringResource(R.string.special_key_arrow_up), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_DPAD_DOWN, "Arrow Down", stringResource(R.string.special_key_arrow_down), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_DPAD_LEFT, "Arrow Left", stringResource(R.string.special_key_arrow_left), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_DPAD_RIGHT, "Arrow Right", stringResource(R.string.special_key_arrow_right), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_MOVE_HOME, "Home", stringResource(R.string.special_key_home), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_MOVE_END, "End", stringResource(R.string.special_key_end), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_PAGE_UP, "Page Up", stringResource(R.string.special_key_page_up), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_PAGE_DOWN, "Page Down", stringResource(R.string.special_key_page_down), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_FORWARD_DEL, "Delete", stringResource(R.string.special_key_delete), ""),
+        SpecialKeyOption(KeyEvent.KEYCODE_ESCAPE, "Escape", stringResource(R.string.special_key_escape), "")
     )
     var selectedSpecialIdx by remember { mutableStateOf(0) }
     var ctrlMod by remember { mutableStateOf(true) }
@@ -486,26 +505,26 @@ private fun AddCommandDialog(
             border = BorderStroke(1.dp, WinPalette.TableOuterBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Add Keyboard Command", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.editor_add_dialog_title), fontSize = 14.sp, fontWeight = FontWeight.Medium)
 
-                WindowsRadioButton(mode == KeyActionType.TEXT_CHAR, "Type Text (Arabic / English / Symbols)", { mode = KeyActionType.TEXT_CHAR })
-                WindowsRadioButton(mode == KeyActionType.SPECIAL_KEY, "Special Key (Enter, Space, Tab, Arrows...)", { mode = KeyActionType.SPECIAL_KEY })
-                WindowsRadioButton(mode == KeyActionType.SHORTCUT, "Keyboard Shortcut (Ctrl / Alt / Shift + Key)", { mode = KeyActionType.SHORTCUT })
-                WindowsRadioButton(mode == KeyActionType.DELAY, "Delay / Pause Only", { mode = KeyActionType.DELAY })
+                WindowsRadioButton(mode == KeyActionType.TEXT_CHAR, stringResource(R.string.editor_add_mode_text), { mode = KeyActionType.TEXT_CHAR })
+                WindowsRadioButton(mode == KeyActionType.SPECIAL_KEY, stringResource(R.string.editor_add_mode_special), { mode = KeyActionType.SPECIAL_KEY })
+                WindowsRadioButton(mode == KeyActionType.SHORTCUT, stringResource(R.string.editor_add_mode_shortcut), { mode = KeyActionType.SHORTCUT })
+                WindowsRadioButton(mode == KeyActionType.DELAY, stringResource(R.string.editor_add_mode_delay), { mode = KeyActionType.DELAY })
 
                 when (mode) {
                     KeyActionType.TEXT_CHAR -> {
                         WindowsTextBox(
                             value = textInput,
                             onValueChange = { textInput = it },
-                            placeholder = "Enter text to type (splits per keystroke)...",
+                            placeholder = stringResource(R.string.editor_add_text_placeholder),
                             modifier = Modifier.fillMaxWidth().height(36.dp)
                         )
                     }
                     KeyActionType.SPECIAL_KEY -> {
                         WindowsDropdownBox(
-                            selectedLabel = specialKeys[selectedSpecialIdx].second,
-                            options = specialKeys.map { it.second },
+                            selectedLabel = specialKeys[selectedSpecialIdx].displayLabel,
+                            options = specialKeys.map { it.displayLabel },
                             onSelect = { selectedSpecialIdx = it },
                             expanded = specialExpanded,
                             onExpandedChange = { specialExpanded = it },
@@ -519,7 +538,7 @@ private fun AddCommandDialog(
                             WindowsCheckbox(shiftMod, "Shift", { shiftMod = it })
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Key (A-Z, 0-9):", fontSize = 12.5.sp)
+                            Text(stringResource(R.string.editor_add_key_char_label), fontSize = 12.5.sp)
                             WindowsTextBox(
                                 value = shortcutKeyChar,
                                 onValueChange = { shortcutKeyChar = it.uppercase().take(1) },
@@ -531,13 +550,13 @@ private fun AddCommandDialog(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Delay (ms):", fontSize = 12.5.sp)
+                    Text(stringResource(R.string.overlay_delay_ms_label), fontSize = 12.5.sp)
                     WindowsNumericUpDown(value = delayMs, onValueChange = { delayMs = it }, range = 0..60000, width = 88.dp)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     WindowsButton(
-                        text = "Add",
+                        text = stringResource(R.string.action_add),
                         isPrimary = true,
                         onClick = {
                             val list = when (mode) {
@@ -561,15 +580,14 @@ private fun AddCommandDialog(
                                     }
                                 }
                                 KeyActionType.SPECIAL_KEY -> {
-                                    val (code, lbl, txt) = specialKeys[selectedSpecialIdx]
-                                    val mods = if (lbl.startsWith("Shift +")) KeyboardKeyMapper.MOD_SHIFT else 0
+                                    val opt = specialKeys[selectedSpecialIdx]
                                     listOf(
                                         KeyboardCommand(
                                             type = KeyActionType.SPECIAL_KEY,
-                                            keyCode = code,
-                                            keyLabel = lbl,
-                                            textValue = txt,
-                                            modifiers = mods,
+                                            keyCode = opt.keyCode,
+                                            keyLabel = opt.canonicalLabel,
+                                            textValue = opt.textValue,
+                                            modifiers = opt.modifiers,
                                             delayBeforeMs = delayMs.toLong()
                                         )
                                     )
@@ -608,7 +626,7 @@ private fun AddCommandDialog(
                             if (list.isNotEmpty()) onAdd(list) else onDismiss()
                         }
                     )
-                    WindowsButton("Cancel", onClick = onDismiss)
+                    WindowsButton(stringResource(R.string.action_cancel), onClick = onDismiss)
                 }
             }
         }
