@@ -2,7 +2,6 @@ package com.example.engine
 
 import com.example.data.model.KeyboardCommand
 import com.example.data.model.MacroPlaybackSettings
-import com.example.data.model.TimingMode
 import kotlin.math.floor
 
 /**
@@ -17,11 +16,16 @@ import kotlin.math.floor
 class RsmkSpeedManager {
 
     fun computeStepDelayDoubleMs(cmd: KeyboardCommand, settings: MacroPlaybackSettings): Double {
-        return settings.computeStepDelayDoubleMs(cmd.delayBeforeMs).coerceAtLeast(0.0)
+        if (isCustomDelayMode(settings)) {
+            return settings.effectiveCustomDelayMs().toDouble().coerceAtLeast(0.0)
+        }
+        val base = settings.effectiveBaseDelayMs(cmd.delayBeforeMs).toDouble()
+        val mult = settings.speedMultiplier().toDouble().coerceAtLeast(1.0)
+        return (base / mult).coerceAtLeast(0.0)
     }
 
     fun isCustomDelayMode(settings: MacroPlaybackSettings): Boolean {
-        return settings.timingMode == TimingMode.CUSTOM_SPEED || settings.customStepDelayMs != null
+        return settings.isCustomSpeedMode()
     }
 
     fun computeReference1xMs(commands: List<KeyboardCommand>, settings: MacroPlaybackSettings): Long {

@@ -7,13 +7,19 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +42,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -46,12 +54,12 @@ import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,13 +67,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,7 +108,102 @@ import com.example.ui.components.WindowsButton
 import com.example.ui.components.WindowsTrackBar
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.WinPalette
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+/**
+ * Pure Kotlin state tracker separating Expanded/Mini coordinates from the Floating Dot position
+ * so dragging or restoring either mode preserves the exact user placement cleanly.
+ */
+internal class FloatingOverlayPositionTracker(
+    initialExpandedX: Int = 40,
+    initialExpandedY: Int = 220,
+    initialDotX: Int = 0,
+    initialDotY: Int = 0,
+    initialHasDotPosition: Boolean = false
+) {
+    var expandedX: Int = initialExpandedX
+        private set
+    var expandedY: Int = initialExpandedY
+        private set
+    var dotX: Int = initialDotX
+        private set
+    var dotY: Int = initialDotY
+        private set
+    var hasDotPosition: Boolean = initialHasDotPosition
+        private set
+
+    fun clampPosition(x: Int, y: Int, screenW: Int, screenH: Int, winW: Int, winH: Int): Pair<Int, Int> {
+        val maxX = (screenW - winW).coerceAtLeast(0)
+        val maxY = (screenH - winH).coerceAtLeast(0)
+        return x.coerceIn(0, maxX) to y.coerceIn(0, maxY)
+    }
+
+    fun positionForMode(
+        mode: FloatingMode,
+        screenW: Int,
+        screenH: Int,
+        winW: Int,
+        winH: Int,
+        expandedWidthHint: Int = winW
+    ): Pair<Int, Int> {
+        if (mode == FloatingMode.DOT) {
+            if (!hasDotPosition) {
+                val defaultX = expandedX + (expandedWidthHint - winW).coerceAtLeast(0)
+                val (cx, cy) = clampPosition(defaultX, expandedY, screenW, screenH, winW, winH)
+                dotX = cx
+                dotY = cy
+                hasDotPosition = true
+            }
+            return clampPosition(dotX, dotY, screenW, screenH, winW, winH)
+        }
+        return clampPosition(expandedX, expandedY, screenW, screenH, winW, winH)
+    }
+
+    fun updateDragBy(
+        mode: FloatingMode,
+        dx: Int,
+        dy: Int,
+        screenW: Int,
+        screenH: Int,
+        winW: Int,
+        winH: Int
+    ): Pair<Int, Int> {
+        return if (mode == FloatingMode.DOT) {
+            val (cx, cy) = clampPosition(dotX + dx, dotY + dy, screenW, screenH, winW, winH)
+            dotX = cx
+            dotY = cy
+            hasDotPosition = true
+            cx to cy
+        } else {
+            val (cx, cy) = clampPosition(expandedX + dx, expandedY + dy, screenW, screenH, winW, winH)
+            expandedX = cx
+            expandedY = cy
+            cx to cy
+        }
+    }
+
+    fun setAbsolutePosition(
+        mode: FloatingMode,
+        newX: Int,
+        newY: Int,
+        screenW: Int,
+        screenH: Int,
+        winW: Int,
+        winH: Int
+    ): Pair<Int, Int> {
+        val (cx, cy) = clampPosition(newX, newY, screenW, screenH, winW, winH)
+        if (mode == FloatingMode.DOT) {
+            dotX = cx
+            dotY = cy
+            hasDotPosition = true
+        } else {
+            expandedX = cx
+            expandedY = cy
+        }
+        return cx to cy
+    }
+}
 
 private class OverlayLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -125,23 +232,43 @@ private class OverlayLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner, V
 class FloatingOverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
+    private lateinit var positionPrefs: SharedPreferences
+    private lateinit var positionTracker: FloatingOverlayPositionTracker
+
     private var composeView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+
+    private var dotOverlayView: FrameLayout? = null
+    private var dotLayoutParams: WindowManager.LayoutParams? = null
+
     private var currentMode: FloatingMode = FloatingMode.HIDDEN
     private var isInputFocused: Boolean = false
 
     private var expandedWidthPx: Int = 0
     private var expandedHeightPx: Int = 0
+    private var dotContainerSizePx: Int = 0
+    private var dotVisualSizePx: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        positionPrefs = getSharedPreferences(PREFS_OVERLAY_POSITIONS, Context.MODE_PRIVATE)
         val density = resources.displayMetrics.density
         expandedWidthPx = (310 * density).roundToInt()
-        expandedHeightPx = (340 * density).roundToInt()
+        expandedHeightPx = (360 * density).roundToInt()
+        dotContainerSizePx = (28 * density).roundToInt().coerceAtLeast(24)
+        dotVisualSizePx = (13 * density).roundToInt().coerceAtLeast(10)
+
+        positionTracker = FloatingOverlayPositionTracker(
+            initialExpandedX = positionPrefs.getInt(KEY_EXPANDED_X, (20 * density).roundToInt()),
+            initialExpandedY = positionPrefs.getInt(KEY_EXPANDED_Y, (110 * density).roundToInt()),
+            initialDotX = positionPrefs.getInt(KEY_DOT_X, 0),
+            initialDotY = positionPrefs.getInt(KEY_DOT_Y, 0),
+            initialHasDotPosition = positionPrefs.getBoolean(KEY_HAS_DOT_POS, false)
+        )
         createNotificationChannel()
     }
 
@@ -160,14 +287,30 @@ class FloatingOverlayService : Service() {
         }
 
         startForegroundCompat()
-        val targetMode = if (action == ACTION_SHOW_MINI) FloatingMode.MINI else FloatingMode.EXPANDED
+        val targetMode = when (action) {
+            ACTION_SHOW_MINI -> FloatingMode.MINI
+            ACTION_SHOW_DOT -> FloatingMode.DOT
+            else -> FloatingMode.EXPANDED
+        }
         showOrUpdateOverlay(targetMode)
         return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        savePositions()
         removeOverlay()
+    }
+
+    private fun savePositions() {
+        if (!::positionPrefs.isInitialized || !::positionTracker.isInitialized) return
+        positionPrefs.edit()
+            .putInt(KEY_EXPANDED_X, positionTracker.expandedX)
+            .putInt(KEY_EXPANDED_Y, positionTracker.expandedY)
+            .putInt(KEY_DOT_X, positionTracker.dotX)
+            .putInt(KEY_DOT_Y, positionTracker.dotY)
+            .putBoolean(KEY_HAS_DOT_POS, positionTracker.hasDotPosition)
+            .apply()
     }
 
     private fun startForegroundCompat() {
@@ -185,7 +328,27 @@ class FloatingOverlayService : Service() {
 
     private fun showOrUpdateOverlay(mode: FloatingMode) {
         currentMode = mode
-        val lp = layoutParams ?: createLayoutParams(mode).also { layoutParams = it }
+        if (mode == FloatingMode.DOT) {
+            removeComposeOverlay()
+            showOrUpdateDotOverlay()
+            savePositions()
+            return
+        }
+
+        removeDotOverlay()
+        val dm = resources.displayMetrics
+        val winW = if (mode == FloatingMode.MINI) (220 * dm.density).roundToInt() else expandedWidthPx
+        val winH = if (mode == FloatingMode.MINI) (48 * dm.density).roundToInt() else expandedHeightPx
+        val (targetX, targetY) = positionTracker.positionForMode(
+            mode = mode,
+            screenW = dm.widthPixels,
+            screenH = dm.heightPixels,
+            winW = winW,
+            winH = winH
+        )
+        val lp = layoutParams ?: createLayoutParams(mode, targetX, targetY).also { layoutParams = it }
+        lp.x = targetX
+        lp.y = targetY
         updateLayoutParamsForMode(lp, mode)
 
         if (composeView == null) {
@@ -201,14 +364,22 @@ class FloatingOverlayService : Service() {
                         FloatingOverlayContent(
                             onDragBy = { dx, dy ->
                                 this@FloatingOverlayService.layoutParams?.let { params ->
-                                    val dm = resources.displayMetrics
-                                    val w = if (params.width > 0) params.width else (180 * dm.density).roundToInt()
-                                    val h = if (params.height > 0) params.height else (48 * dm.density).roundToInt()
-                                    val maxX = (dm.widthPixels - w).coerceAtLeast(0)
-                                    val maxY = (dm.heightPixels - h).coerceAtLeast(0)
-                                    params.x = (params.x + dx.roundToInt()).coerceIn(0, maxX)
-                                    params.y = (params.y + dy.roundToInt()).coerceIn(0, maxY)
+                                    val metrics = resources.displayMetrics
+                                    val w = if (params.width > 0) params.width else (220 * metrics.density).roundToInt()
+                                    val h = if (params.height > 0) params.height else (48 * metrics.density).roundToInt()
+                                    val (nx, ny) = positionTracker.updateDragBy(
+                                        mode = currentMode,
+                                        dx = dx.roundToInt(),
+                                        dy = dy.roundToInt(),
+                                        screenW = metrics.widthPixels,
+                                        screenH = metrics.heightPixels,
+                                        winW = w,
+                                        winH = h
+                                    )
+                                    params.x = nx
+                                    params.y = ny
                                     runCatching { windowManager.updateViewLayout(this, params) }
+                                    savePositions()
                                 }
                             },
                             onResizeBy = { dx, dy ->
@@ -239,6 +410,133 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    private fun showOrUpdateDotOverlay() {
+        val dm = resources.displayMetrics
+        val (dotX, dotY) = positionTracker.positionForMode(
+            mode = FloatingMode.DOT,
+            screenW = dm.widthPixels,
+            screenH = dm.heightPixels,
+            winW = dotContainerSizePx,
+            winH = dotContainerSizePx,
+            expandedWidthHint = expandedWidthPx
+        )
+        val lp = dotLayoutParams ?: createDotLayoutParams(dotX, dotY).also { dotLayoutParams = it }
+        lp.x = dotX
+        lp.y = dotY
+
+        if (dotOverlayView == null) {
+            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+            val dotContainer = FrameLayout(this).apply {
+                contentDescription = "Restore Floating Window"
+                isClickable = true
+                isFocusable = false
+                background = null
+                elevation = 0f
+
+                val dotView = View(context).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        // 100% opaque solid circle matching the red record dot scale in reference button #5
+                        setColor(0xFFC62828.toInt())
+                    }
+                    alpha = 1.0f
+                    elevation = 0f
+                }
+                val dotParams = FrameLayout.LayoutParams(dotVisualSizePx, dotVisualSizePx).apply {
+                    gravity = Gravity.CENTER
+                }
+                addView(dotView, dotParams)
+            }
+
+            var downRawX = 0f
+            var downRawY = 0f
+            var startX = 0
+            var startY = 0
+            var dragging = false
+
+            dotContainer.setOnTouchListener { view, event ->
+                val params = dotLayoutParams ?: return@setOnTouchListener false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        startX = params.x
+                        startY = params.y
+                        dragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val deltaX = event.rawX - downRawX
+                        val deltaY = event.rawY - downRawY
+                        if (!dragging && hypot(deltaX.toDouble(), deltaY.toDouble()) >= touchSlop) {
+                            dragging = true
+                        }
+                        if (dragging) {
+                            val metrics = resources.displayMetrics
+                            val (nx, ny) = positionTracker.setAbsolutePosition(
+                                mode = FloatingMode.DOT,
+                                newX = (startX + deltaX).roundToInt(),
+                                newY = (startY + deltaY).roundToInt(),
+                                screenW = metrics.widthPixels,
+                                screenH = metrics.heightPixels,
+                                winW = dotContainerSizePx,
+                                winH = dotContainerSizePx
+                            )
+                            params.x = nx
+                            params.y = ny
+                            runCatching { windowManager.updateViewLayout(view, params) }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (dragging) {
+                            savePositions()
+                        } else {
+                            view.performClick()
+                            MacroRecorderApplication.engine.setFloatingMode(FloatingMode.EXPANDED)
+                        }
+                        dragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (dragging) {
+                            savePositions()
+                        }
+                        dragging = false
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            dotOverlayView = dotContainer
+            windowManager.addView(dotContainer, lp)
+        } else {
+            runCatching { windowManager.updateViewLayout(dotOverlayView, lp) }
+        }
+    }
+
+    private fun createDotLayoutParams(xPos: Int, yPos: Int): WindowManager.LayoutParams {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        return WindowManager.LayoutParams(
+            dotContainerSizePx,
+            dotContainerSizePx,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = xPos
+            y = yPos
+        }
+    }
+
     private fun setOverlayInputFocusable(focusable: Boolean) {
         if (isInputFocused == focusable) return
         isInputFocused = focusable
@@ -254,14 +552,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(view, lp) }
     }
 
-    private fun createLayoutParams(mode: FloatingMode): WindowManager.LayoutParams {
+    private fun createLayoutParams(mode: FloatingMode, xPos: Int, yPos: Int): WindowManager.LayoutParams {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-        val density = resources.displayMetrics.density
         return WindowManager.LayoutParams(
             if (mode == FloatingMode.MINI) WindowManager.LayoutParams.WRAP_CONTENT else expandedWidthPx,
             if (mode == FloatingMode.MINI) WindowManager.LayoutParams.WRAP_CONTENT else expandedHeightPx,
@@ -272,8 +569,8 @@ class FloatingOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-            x = (20 * density).roundToInt()
-            y = (110 * density).roundToInt()
+            x = xPos
+            y = yPos
         }
     }
 
@@ -288,7 +585,7 @@ class FloatingOverlayService : Service() {
         }
     }
 
-    private fun removeOverlay() {
+    private fun removeComposeOverlay() {
         composeView?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
@@ -297,6 +594,19 @@ class FloatingOverlayService : Service() {
         lifecycleOwner = null
         layoutParams = null
         isInputFocused = false
+    }
+
+    private fun removeDotOverlay() {
+        dotOverlayView?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        dotOverlayView = null
+        dotLayoutParams = null
+    }
+
+    private fun removeOverlay() {
+        removeComposeOverlay()
+        removeDotOverlay()
     }
 
     private fun createNotificationChannel() {
@@ -333,9 +643,16 @@ class FloatingOverlayService : Service() {
     companion object {
         const val ACTION_SHOW_EXPANDED = "com.example.action.SHOW_EXPANDED"
         const val ACTION_SHOW_MINI = "com.example.action.SHOW_MINI"
+        const val ACTION_SHOW_DOT = "com.example.action.SHOW_DOT"
         const val ACTION_HIDE = "com.example.action.HIDE"
         private const val CHANNEL_ID = "floating_macro_overlay"
         private const val NOTIFICATION_ID = 4102
+        private const val PREFS_OVERLAY_POSITIONS = "floating_overlay_positions"
+        private const val KEY_EXPANDED_X = "expanded_x"
+        private const val KEY_EXPANDED_Y = "expanded_y"
+        private const val KEY_DOT_X = "dot_x"
+        private const val KEY_DOT_Y = "dot_y"
+        private const val KEY_HAS_DOT_POS = "has_dot_pos"
     }
 }
 
@@ -395,7 +712,7 @@ private fun FloatingOverlayContent(
             onDragBy = onDragBy,
             onResizeBy = onResizeBy,
             onInputFocusRequested = onInputFocusRequested,
-            onMinimizeToMini = { engine.setFloatingMode(FloatingMode.MINI) },
+            onMinimizeToDot = { engine.setFloatingMode(FloatingMode.DOT) },
             onOpenFullApp = { engine.openMainWindowFromService() },
             onClose = { engine.setFloatingMode(FloatingMode.HIDDEN) },
             onRecord = {
@@ -576,7 +893,7 @@ private fun ExpandedFloatingWindow(
     onDragBy: (Float, Float) -> Unit,
     onResizeBy: (Float, Float) -> Unit,
     onInputFocusRequested: (Boolean) -> Unit,
-    onMinimizeToMini: () -> Unit,
+    onMinimizeToDot: () -> Unit,
     onOpenFullApp: () -> Unit,
     onClose: () -> Unit,
     onRecord: () -> Unit,
@@ -589,6 +906,15 @@ private fun ExpandedFloatingWindow(
     onCustomMsSelected: (Long?) -> Unit
 ) {
     var inputPadActive by remember { mutableStateOf(false) }
+    var customMsFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val releaseCustomMsFocus = {
+        if (customMsFocused) {
+            customMsFocused = false
+            focusManager.clearFocus()
+            onInputFocusRequested(inputPadActive)
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -627,15 +953,21 @@ private fun ExpandedFloatingWindow(
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .clickable(onClick = onMinimizeToMini),
+                            .clickable {
+                                releaseCustomMsFocus()
+                                onMinimizeToDot()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Minimize, "Mini Mode", modifier = Modifier.size(14.dp), tint = WinPalette.TitleBarText)
+                        Icon(Icons.Default.Minimize, "Minimize to Dot", modifier = Modifier.size(14.dp), tint = WinPalette.TitleBarText)
                     }
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .clickable(onClick = onOpenFullApp),
+                            .clickable {
+                                releaseCustomMsFocus()
+                                onOpenFullApp()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Default.CropSquare, "Open Full Window", modifier = Modifier.size(13.dp), tint = WinPalette.TitleBarText)
@@ -643,7 +975,10 @@ private fun ExpandedFloatingWindow(
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .clickable(onClick = onClose),
+                            .clickable {
+                                releaseCustomMsFocus()
+                                onClose()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Default.Close, "Close Floating", modifier = Modifier.size(14.dp), tint = WinPalette.TitleBarText)
@@ -717,7 +1052,10 @@ private fun ExpandedFloatingWindow(
                                 RecorderStatus.RECORDING -> "Pause Rec"
                                 RecorderStatus.RECORDING_PAUSED -> "Resume"
                             },
-                            onClick = onRecord,
+                            onClick = {
+                                releaseCustomMsFocus()
+                                onRecord()
+                            },
                             accentColor = WinPalette.RecordRed,
                             isPrimary = recorderStatus != RecorderStatus.IDLE,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
@@ -725,7 +1063,10 @@ private fun ExpandedFloatingWindow(
                         )
                         WindowsButton(
                             text = "Stop",
-                            onClick = onStop,
+                            onClick = {
+                                releaseCustomMsFocus()
+                                onStop()
+                            },
                             enabled = recorderStatus != RecorderStatus.IDLE || playbackStatus != PlaybackStatus.IDLE,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             modifier = Modifier.weight(0.8f)
@@ -742,7 +1083,10 @@ private fun ExpandedFloatingWindow(
                                 PlaybackStatus.PLAYING -> "Pause"
                                 PlaybackStatus.PAUSED -> "Resume"
                             },
-                            onClick = onPlay,
+                            onClick = {
+                                releaseCustomMsFocus()
+                                onPlay()
+                            },
                             accentColor = WinPalette.PlayGreen,
                             isPrimary = playbackStatus != PlaybackStatus.IDLE,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
@@ -750,17 +1094,33 @@ private fun ExpandedFloatingWindow(
                         )
                         WindowsButton(
                             text = "Repeat",
-                            onClick = onRepeat,
+                            onClick = {
+                                releaseCustomMsFocus()
+                                onRepeat()
+                            },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    // Live Speed Slider & Timing Mode (updates Play & Repeat mid-run)
-                    val isCustom = settings.timingMode == TimingMode.CUSTOM_SPEED || settings.customStepDelayMs != null
+                    // Live Speed Slider & Timing Mode (Custom Speed is 100% independent of X multiplier)
+                    val isCustom = settings.isCustomSpeedMode()
                     val (normMin, normMax, normStep) = settings.normalizedSpeedRange()
                     val stepTicks = ((normMax - normMin) / normStep).toInt().coerceIn(2, 24)
                     val midMs = (normMin + normMax) / 2L
+
+                    var customMsText by remember {
+                        mutableStateOf(settings.effectiveCustomDelayMs().toString())
+                    }
+                    LaunchedEffect(settings.customStepDelayMs, settings.timingMode) {
+                        val modelVal = settings.effectiveCustomDelayMs()
+                        val parsed = customMsText.toLongOrNull()
+                        if ((customMsText.isNotEmpty() && parsed != modelVal) ||
+                            (customMsText.isEmpty() && !customMsFocused)
+                        ) {
+                            customMsText = modelVal.toString()
+                        }
+                    }
 
                     Column(
                         modifier = Modifier
@@ -788,7 +1148,14 @@ private fun ExpandedFloatingWindow(
                         ) {
                             WindowsButton(
                                 text = "1X–50X",
-                                onClick = { onTimingModeChange(TimingMode.ORIGINAL_TIMING) },
+                                onClick = {
+                                    if (customMsFocused) {
+                                        customMsFocused = false
+                                        focusManager.clearFocus()
+                                        onInputFocusRequested(inputPadActive)
+                                    }
+                                    onTimingModeChange(TimingMode.ORIGINAL_TIMING)
+                                },
                                 isPrimary = !isCustom,
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                 modifier = Modifier.weight(1f).height(26.dp)
@@ -800,6 +1167,73 @@ private fun ExpandedFloatingWindow(
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                 modifier = Modifier.weight(1f).height(26.dp)
                             )
+                        }
+                        if (isCustom) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Delay (ms):",
+                                    fontSize = 11.sp,
+                                    color = WinPalette.TextPrimary
+                                )
+                                BasicTextField(
+                                    value = customMsText,
+                                    onValueChange = { raw ->
+                                        val digits = raw.filter { it.isDigit() }.take(9)
+                                        customMsText = digits
+                                        digits.toLongOrNull()?.let { parsed ->
+                                            onCustomMsSelected(parsed)
+                                        }
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            customMsFocused = false
+                                            focusManager.clearFocus()
+                                            onInputFocusRequested(inputPadActive)
+                                        }
+                                    ),
+                                    textStyle = TextStyle(
+                                        color = WinPalette.TextPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = SolidColor(WinPalette.AccentBlue),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(26.dp)
+                                        .background(Color.White)
+                                        .border(
+                                            1.dp,
+                                            if (customMsFocused) WinPalette.AccentBlue else WinPalette.InputBorder
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .onFocusChanged { state ->
+                                            customMsFocused = state.isFocused
+                                            onInputFocusRequested(state.isFocused || inputPadActive)
+                                        }
+                                )
+                                WindowsButton(
+                                    text = "OK",
+                                    onClick = {
+                                        customMsText.toLongOrNull()?.let { parsed ->
+                                            onCustomMsSelected(parsed)
+                                        }
+                                        customMsFocused = false
+                                        focusManager.clearFocus()
+                                        onInputFocusRequested(inputPadActive)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(26.dp)
+                                )
+                            }
                         }
                         WindowsTrackBar(
                             value = settings.effectiveSliderPosition(),
@@ -826,30 +1260,33 @@ private fun ExpandedFloatingWindow(
                                     )
                                 }
                             } else {
-                                listOf(0L, 1L, 2L, 5L, 10L, 20L, 50L).forEach { msPreset ->
+                                listOf(0L, 1L, 5L, 10L, 20L, 50L, 100L, 250L, 500L, 1000L).forEach { msPreset ->
                                     WindowsButton(
                                         text = "${msPreset}ms",
-                                        onClick = { onCustomMsSelected(msPreset) },
-                                        isPrimary = isCustom && settings.effectiveCustomDelayMs() == msPreset,
+                                        onClick = {
+                                            customMsText = msPreset.toString()
+                                            onCustomMsSelected(msPreset)
+                                        },
+                                        isPrimary = settings.effectiveCustomDelayMs() == msPreset,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                         modifier = Modifier.height(24.dp)
                                     )
                                 }
-                                WindowsButton(
-                                    text = "1X Ref",
-                                    onClick = { onCustomMsSelected(null) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(24.dp)
-                                )
                             }
                         }
                         if (benchmarkMetrics.isRunning || benchmarkMetrics.lastPassTimestampMs > 0L) {
                             val reqLbl = if (isCustom) {
-                                settings.speedDisplayLabel()
+                                "${settings.effectiveCustomDelayMs()}ms"
                             } else {
                                 settings.formatMultiplierLabel(benchmarkMetrics.requestedMultiplierX)
                             }
-                            val measLbl = if (benchmarkMetrics.actualAchievedMultiplierX > 0f || benchmarkMetrics.avgMsPerKey > 0f) {
+                            val measLbl = if (isCustom) {
+                                if (benchmarkMetrics.avgMsPerKey > 0f) {
+                                    String.format(java.util.Locale.US, "%.2fms/g", benchmarkMetrics.avgMsPerKey)
+                                } else {
+                                    "—"
+                                }
+                            } else if (benchmarkMetrics.actualAchievedMultiplierX > 0f || benchmarkMetrics.avgMsPerKey > 0f) {
                                 String.format(java.util.Locale.US, "%.2fX (%.2fms/k)", benchmarkMetrics.actualAchievedMultiplierX, benchmarkMetrics.avgMsPerKey)
                             } else {
                                 "—"
@@ -901,7 +1338,7 @@ private fun ExpandedFloatingWindow(
                                 text = if (inputPadActive) "Unfocus" else "Enable Input",
                                 onClick = {
                                     inputPadActive = !inputPadActive
-                                    onInputFocusRequested(inputPadActive)
+                                    onInputFocusRequested(inputPadActive || customMsFocused)
                                 },
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                 modifier = Modifier.height(26.dp)

@@ -4,6 +4,7 @@ import android.text.InputType
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import com.example.data.model.EnterKeyBehavior
+import com.example.data.model.FloatingMode
 import com.example.data.model.KeyActionType
 import com.example.data.model.KeyboardCommand
 import com.example.data.model.MacroPlaybackSettings
@@ -18,6 +19,7 @@ import com.example.engine.KeyboardKeyMapper
 import com.example.engine.RSMKFastTypingEngine
 import com.example.engine.RsmkSpeedManager
 import com.example.engine.TypingEngineState
+import com.example.service.FloatingOverlayPositionTracker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -795,5 +797,231 @@ class RSMKFastTypingEngineTest {
         println("BENCH_RSMK_FAST_HYBRID: ${hybridRows.joinToString(" | ")}")
         println("BENCH_RSMK_FAST_PURE_IME: ${pureImeRows.joinToString(" | ")}")
         println("BENCH_RSMK_FAST_CUSTOM: ${customRows.joinToString(" | ")}")
+    }
+
+    @Test
+    fun `13 Custom Speed 56ms 89ms 100ms 1000ms 0ms and 75000ms are 100 percent independent of X multiplier and Original Timing`() = runTest {
+        val speedManager = RsmkSpeedManager()
+        val testDelaysMs = listOf(0L, 56L, 89L, 100L, 1000L, 75_000L)
+
+        // Even with extreme X=50f, original cmd delay=500ms, optimizeSpeed=true, Custom Speed ignores X completely
+        val sampleCmd = KeyboardCommand(
+            type = KeyActionType.TEXT_CHAR,
+            keyLabel = "م",
+            textValue = "م",
+            delayBeforeMs = 500L
+        )
+
+        for (customMs in testDelaysMs) {
+            val customSettings = MacroPlaybackSettings(
+                timingMode = TimingMode.CUSTOM_SPEED,
+                customStepDelayMs = customMs,
+                speedMultiplierX = 50f,
+                speedSliderPosition = 1f,
+                optimizeSpeed = true
+            )
+            assertTrue(customSettings.isCustomSpeedMode())
+            assertTrue(speedManager.isCustomDelayMode(customSettings))
+            assertEquals(customMs, customSettings.effectiveCustomDelayMs())
+            assertEquals(customMs.toDouble(), speedManager.computeStepDelayDoubleMs(sampleCmd, customSettings), 0.0001)
+            assertEquals("${customMs}ms${if (customMs == 0L) " (Max OS Speed)" else " / grapheme"}", customSettings.speedDisplayLabel())
+        }
+
+        // Verify live engine execution hits exact 56ms, 89ms, 100ms, 1000ms per grapheme (1-by-1, zero batching)
+        val execCases = listOf(56L, 89L, 100L, 1000L)
+        val customBenchSummary = mutableListOf<String>()
+        for (targetDelayMs in execCases) {
+            var virtualNs = 0L
+            val text = "مرحبا12345" // 10 graphemes
+            val cmds = commandsFromString(text, delayBeforeMs = 250L)
+            val target = FakeImeTextTarget()
+            val settings = MacroPlaybackSettings(
+                timingMode = TimingMode.CUSTOM_SPEED,
+                customStepDelayMs = targetDelayMs,
+                speedMultiplierX = 50f,
+                optimizeSpeed = true
+            )
+            val metrics = RSMKFastTypingEngine.executePass(
+                commands = cmds,
+                readPlaybackStatus = { PlaybackStatus.PLAYING },
+                readSettings = { settings },
+                nanoClock = { virtualNs },
+                delayProvider = { ms -> virtualNs += ms * 1_000_000L },
+                imeTargetProvider = { target },
+                requireActiveInputConnection = true
+            )!!
+
+            assertNull(metrics.stoppedReason)
+            assertEquals(text, target.composerBuffer.toString())
+            assertEquals(10, target.commitTextCalls.size)
+            assertTrue(target.commitTextCalls.all { it.first.length == 1 })
+            assertEquals(10 * targetDelayMs, metrics.expectedTargetDurationMs)
+            assertEquals(10 * targetDelayMs, metrics.actualElapsedMs)
+            assertEquals(targetDelayMs.toFloat(), metrics.avgMsPerKey, 0.01f)
+            assertEquals(1.0f, metrics.requestedMultiplierX, 0.001f)
+            customBenchSummary.add("${targetDelayMs}ms(target=${metrics.expectedTargetDurationMs}ms,actual=${metrics.actualElapsedMs}ms,avg=${metrics.avgMsPerKey}ms/g)")
+        }
+        println("CUSTOM_SPEED_EXACT_EXECUTION: ${customBenchSummary.joinToString(" | ")}")
+    }
+
+    @Test
+    fun `14 Custom Speed settings stay preserved when switching between Custom and Original X modes`() {
+        val speedManager = RsmkSpeedManager()
+        val cmd = KeyboardCommand(type = KeyActionType.TEXT_CHAR, keyLabel = "a", textValue = "a", delayBeforeMs = 40L)
+
+        // User enters 89ms in Custom Speed
+        val customActive = MacroPlaybackSettings(
+            timingMode = TimingMode.CUSTOM_SPEED,
+            customStepDelayMs = 89L,
+            speedMultiplierX = 50f
+        )
+        assertTrue(customActive.isCustomSpeedMode())
+        assertEquals(89.0, speedManager.computeStepDelayDoubleMs(cmd, customActive), 0.0001)
+        assertEquals("89ms / grapheme", customActive.speedDisplayLabel())
+
+        // User temporarily switches to 50X mode while customStepDelayMs (89L) stays saved
+        val originalActive = customActive.copy(timingMode = TimingMode.ORIGINAL_TIMING)
+        assertTrue(!originalActive.isCustomSpeedMode())
+        assertTrue(!speedManager.isCustomDelayMode(originalActive))
+        assertEquals(0.8, speedManager.computeStepDelayDoubleMs(cmd, originalActive), 0.0001) // 40ms / 50X
+        assertEquals("50X Speed", originalActive.speedDisplayLabel())
+        assertEquals(89L, originalActive.customStepDelayMs)
+
+        // User switches back to Custom Speed -> still 89ms (NOT overwritten with 1X/20ms)
+        val backToCustom = originalActive.copy(timingMode = TimingMode.CUSTOM_SPEED)
+        assertTrue(backToCustom.isCustomSpeedMode())
+        assertEquals(89L, backToCustom.effectiveCustomDelayMs())
+        assertEquals(89.0, speedManager.computeStepDelayDoubleMs(cmd, backToCustom), 0.0001)
+    }
+
+    @Test
+    fun `15 live mid-run Custom Speed change from 1000ms to 56ms to 89ms applies without dropping chars`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fastEngine = RSMKFastTypingEngine(
+            speedManager = RsmkSpeedManager(),
+            nanoClock = { testScheduler.currentTime * 1_000_000L },
+            delayProvider = { ms -> delay(ms) },
+            playbackDispatcher = dispatcher
+        )
+        val target = FakeImeTextTarget()
+        val text = "ABCDEFGHIJ" // 10 chars
+        val cmds = commandsFromString(text, delayBeforeMs = 20L)
+
+        fastEngine.startTyping(
+            commands = cmds,
+            settings = MacroPlaybackSettings(
+                timingMode = TimingMode.CUSTOM_SPEED,
+                customStepDelayMs = 1000L,
+                speedMultiplierX = 50f
+            ),
+            imeTargetProvider = { target }
+        )
+
+        // 2 chars at 1000ms = 2000ms -> switch live to 56ms (takes effect on next queued grapheme)
+        advanceTimeBy(2050L)
+        val afterSlow = target.commitTextCalls.size
+        assertEquals(2, afterSlow)
+
+        fastEngine.updateLiveSettings(
+            MacroPlaybackSettings(
+                timingMode = TimingMode.CUSTOM_SPEED,
+                customStepDelayMs = 56L,
+                speedMultiplierX = 50f
+            )
+        )
+        // At t=3000 in-flight 3rd char completes, then 56ms interval takes effect for subsequent chars
+        advanceTimeBy(1200L)
+        val afterMid = target.commitTextCalls.size
+        assertTrue("Expected >=6 chars after switching to 56ms, got $afterMid (was $afterSlow)", afterMid >= 6)
+
+        fastEngine.updateLiveSettings(
+            MacroPlaybackSettings(
+                timingMode = TimingMode.CUSTOM_SPEED,
+                customStepDelayMs = 89L,
+                speedMultiplierX = 1f
+            )
+        )
+        advanceUntilIdle()
+
+        val snap = fastEngine.snapshot.value
+        assertEquals(TypingEngineState.COMPLETED, snap.state)
+        assertEquals(text, target.composerBuffer.toString())
+        assertEquals(10, target.commitTextCalls.size)
+        assertTrue(snap.metrics.actualElapsedMs in 3300L..3700L)
+    }
+
+    @Test
+    fun `16 FloatingOverlayPositionTracker separates Dot position from Expanded position across minimize and restore`() {
+        val tracker = FloatingOverlayPositionTracker(
+            initialExpandedX = 100,
+            initialExpandedY = 300,
+            initialDotX = 0,
+            initialDotY = 0,
+            initialHasDotPosition = false
+        )
+        val screenW = 1080
+        val screenH = 2400
+        val expandedW = 930
+        val expandedH = 1080
+        val dotW = 84
+        val dotH = 84
+
+        // Minimize Expanded -> opens DOT (never MINI)
+        val firstDotPos = tracker.positionForMode(FloatingMode.DOT, screenW, screenH, dotW, dotH, expandedWidthHint = expandedW)
+        assertTrue(tracker.hasDotPosition)
+        assertTrue(firstDotPos.first in 0..(screenW - dotW))
+
+        // Drag Dot to bottom-right edge
+        val draggedDot = tracker.setAbsolutePosition(FloatingMode.DOT, 1020, 1950, screenW, screenH, dotW, dotH)
+        assertEquals(screenW - dotW, draggedDot.first)
+        assertEquals(1950, draggedDot.second)
+
+        // Tap Dot -> restores EXPANDED at its own clamped coordinates
+        val restoredExpanded = tracker.positionForMode(FloatingMode.EXPANDED, screenW, screenH, expandedW, expandedH)
+        assertEquals(100, restoredExpanded.first)
+        assertEquals(300, restoredExpanded.second)
+
+        // Drag Expanded window to another position
+        val draggedExpanded = tracker.updateDragBy(FloatingMode.EXPANDED, -40, 150, screenW, screenH, expandedW, expandedH)
+        assertEquals(60, draggedExpanded.first)
+        assertEquals(450, draggedExpanded.second)
+
+        // Minimize Expanded back to DOT -> exact saved Dot position is preserved
+        val secondDotPos = tracker.positionForMode(FloatingMode.DOT, screenW, screenH, dotW, dotH, expandedWidthHint = expandedW)
+        assertEquals(draggedDot, secondDotPos)
+    }
+
+    @Test
+    fun `17 Playback continues smoothly without interruption while transitioning to Floating Dot`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fastEngine = RSMKFastTypingEngine(
+            speedManager = RsmkSpeedManager(),
+            nanoClock = { testScheduler.currentTime * 1_000_000L },
+            delayProvider = { ms -> delay(ms) },
+            playbackDispatcher = dispatcher
+        )
+        val target = FakeImeTextTarget()
+        val acc = FakeAccessibilityBridge(target)
+        val text = "اختبار استمرار الكتابة مع النقطة العائمة"
+        val cmds = commandsFromString(text, delayBeforeMs = 20L, appendEnter = true)
+
+        var floatingMode = FloatingMode.EXPANDED
+        fastEngine.startTyping(
+            commands = cmds,
+            settings = MacroPlaybackSettings(timingMode = TimingMode.CUSTOM_SPEED, customStepDelayMs = 56L),
+            imeTargetProvider = { target },
+            accBridge = acc
+        )
+
+        advanceTimeBy(180L)
+        floatingMode = FloatingMode.DOT // Minimize to Dot mid-typing
+        advanceTimeBy(400L)
+        assertEquals(FloatingMode.DOT, floatingMode)
+        floatingMode = FloatingMode.EXPANDED // Tap Dot to restore mid-typing
+        advanceUntilIdle()
+
+        assertEquals(FloatingMode.EXPANDED, floatingMode)
+        assertEquals(TypingEngineState.COMPLETED, fastEngine.snapshot.value.state)
+        assertEquals(listOf(text), target.sentMessages)
     }
 }

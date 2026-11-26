@@ -100,8 +100,12 @@ data class MacroPlaybackSettings(
         return kotlin.math.round(raw).coerceIn(MIN_SPEED_MULTIPLIER_X, MAX_SPEED_MULTIPLIER_X)
     }
 
+    fun isCustomSpeedMode(): Boolean {
+        return timingMode == TimingMode.CUSTOM_SPEED
+    }
+
     fun effectiveSliderPosition(): Float {
-        return if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+        return if (isCustomSpeedMode()) {
             speedSliderPosition.coerceIn(0f, 1f)
         } else {
             multiplierToSliderPosition(speedMultiplier())
@@ -122,7 +126,7 @@ data class MacroPlaybackSettings(
     }
 
     fun effectiveCustomDelayMs(): Long {
-        return (customStepDelayMs ?: sliderPositionToCustomMs(speedSliderPosition)).coerceIn(0L, 60_000L)
+        return (customStepDelayMs ?: sliderPositionToCustomMs(speedSliderPosition)).coerceAtLeast(0L)
     }
 
     fun effectiveBaseDelayMs(originalCmdDelayMs: Long): Long {
@@ -131,8 +135,8 @@ data class MacroPlaybackSettings(
     }
 
     fun computeStepDelayDoubleMs(originalCmdDelayMs: Long): Double {
-        if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
-            return effectiveCustomDelayMs().toDouble()
+        if (isCustomSpeedMode()) {
+            return effectiveCustomDelayMs().toDouble().coerceAtLeast(0.0)
         }
         val base = effectiveBaseDelayMs(originalCmdDelayMs).toDouble()
         val mult = speedMultiplier().toDouble().coerceAtLeast(1.0)
@@ -140,7 +144,7 @@ data class MacroPlaybackSettings(
     }
 
     fun computeStepDelayMs(originalCmdDelayMs: Long): Long {
-        if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+        if (isCustomSpeedMode()) {
             return effectiveCustomDelayMs()
         }
         val base = effectiveBaseDelayMs(originalCmdDelayMs)
@@ -162,9 +166,9 @@ data class MacroPlaybackSettings(
     }
 
     fun speedDisplayLabel(): String {
-        return if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+        return if (isCustomSpeedMode()) {
             val ms = effectiveCustomDelayMs()
-            if (ms == 0L) "0ms (Max OS Speed)" else "${ms}ms / key"
+            if (ms == 0L) "0ms (Max OS Speed)" else "${ms}ms / grapheme"
         } else {
             val label = formatMultiplierLabel()
             if (label == "1X") "1X (Tasker Ref Speed)" else "$label Speed"
@@ -289,5 +293,6 @@ enum class PlaybackStatus {
 enum class FloatingMode {
     HIDDEN,
     EXPANDED,
-    MINI
+    MINI,
+    DOT
 }

@@ -136,7 +136,9 @@ fun MainRecorderScreen(
     var unitDropdownExpanded by remember { mutableStateOf(false) }
     var showCapturePad by remember { mutableStateOf(false) }
     var customMsInput by remember(settings.customStepDelayMs, settings.timingMode) {
-        mutableStateOf(settings.customStepDelayMs?.toString() ?: "")
+        mutableStateOf(
+            (settings.customStepDelayMs ?: if (settings.isCustomSpeedMode()) settings.effectiveCustomDelayMs() else null)?.toString() ?: ""
+        )
     }
     var multiplierInput by remember(settings.speedMultiplierX, settings.timingMode) {
         val m = settings.speedMultiplier()
@@ -556,7 +558,7 @@ fun MainRecorderScreen(
 
             // Middle GroupBox 2: Repeat Speed Setting (1X..50X Multiplier + Custom ms)
             WindowsGroupBox(title = "Repeat Speed Setting") {
-                val isCustomMode = settings.timingMode == TimingMode.CUSTOM_SPEED || settings.customStepDelayMs != null
+                val isCustomMode = settings.isCustomSpeedMode()
                 val (normMin, normMax, normStep) = settings.normalizedSpeedRange()
                 val stepTicks = ((normMax - normMin) / normStep).toInt().coerceIn(2, 24)
                 val midMs = (normMin + normMax) / 2L
@@ -676,32 +678,20 @@ fun MainRecorderScreen(
                         WindowsTextBox(
                             value = customMsInput,
                             onValueChange = { raw ->
-                                val clean = raw.filter { it.isDigit() }.take(5)
+                                val clean = raw.filter { it.isDigit() }.take(9)
                                 customMsInput = clean
                                 val parsed = clean.toLongOrNull()
                                 if (parsed != null) {
-                                    onUpdateCustomSpeedMs(parsed)
-                                } else if (clean.isEmpty()) {
-                                    onUpdateCustomSpeedMs(null)
+                                    onUpdateCustomSpeedMs(parsed.coerceAtLeast(0L))
                                 }
                             },
-                            placeholder = "auto",
-                            modifier = Modifier.width(64.dp).height(28.dp),
+                            placeholder = "ms (e.g. 56)",
+                            modifier = Modifier.width(84.dp).height(28.dp),
                             testTag = "custom_speed_ms_input"
-                        )
-                        WindowsButton(
-                            text = "1X Ref",
-                            onClick = {
-                                customMsInput = ""
-                                onUpdateCustomSpeedMs(null)
-                            },
-                            enabled = true,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp)
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    // Quick Speed Presets (0ms, 1ms, 2ms, 5ms, 10ms, 20ms, 30ms, 50ms, 100ms)
+                    // Quick Custom Speed Presets (0ms, 1ms, 5ms, 10ms, 20ms, 50ms, 100ms, 250ms, 500ms, 1000ms)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -710,7 +700,7 @@ fun MainRecorderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Presets:", fontSize = 11.sp, color = WinPalette.TextSecondary)
-                        listOf(0L, 1L, 2L, 5L, 10L, 20L, 30L, 50L, 100L).forEach { preset ->
+                        listOf(0L, 1L, 5L, 10L, 20L, 50L, 100L, 250L, 500L, 1000L).forEach { preset ->
                             val active = isCustomMode && settings.effectiveCustomDelayMs() == preset
                             WindowsButton(
                                 text = "${preset}ms",
@@ -803,12 +793,20 @@ fun MainRecorderScreen(
                         )
                     }
                     val measText = if (benchmarkMetrics.actualAchievedMultiplierX > 0f || benchmarkMetrics.avgMsPerKey > 0f) {
-                        String.format(
-                            java.util.Locale.US,
-                            "%.2fX (%.2fms/key)",
-                            benchmarkMetrics.actualAchievedMultiplierX,
-                            benchmarkMetrics.avgMsPerKey
-                        )
+                        if (isCustomMode) {
+                            String.format(
+                                java.util.Locale.US,
+                                "%.2fms/grapheme",
+                                benchmarkMetrics.avgMsPerKey
+                            )
+                        } else {
+                            String.format(
+                                java.util.Locale.US,
+                                "%.2fX (%.2fms/key)",
+                                benchmarkMetrics.actualAchievedMultiplierX,
+                                benchmarkMetrics.avgMsPerKey
+                            )
+                        }
                     } else {
                         "— (Run Play to measure)"
                     }

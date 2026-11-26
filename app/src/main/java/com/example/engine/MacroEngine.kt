@@ -138,7 +138,7 @@ class MacroEngine(
                 _recordings.value = list
                 val currentSel = _selectedRecordingId.value
                 if (currentSel == null && list.isNotEmpty()) {
-                    selectRecording(list.first().id)
+                    selectRecordingInternal(list.first().id, preserveLoadedSpeed = true)
                 } else if (currentSel != null) {
                     list.firstOrNull { it.id == currentSel }?.let { updated ->
                         if (_recorderStatus.value == RecorderStatus.IDLE) {
@@ -223,12 +223,31 @@ class MacroEngine(
     }
 
     fun selectRecording(id: String) {
+        selectRecordingInternal(id, preserveLoadedSpeed = false)
+    }
+
+    private fun selectRecordingInternal(id: String, preserveLoadedSpeed: Boolean) {
         val found = _recordings.value.firstOrNull { it.id == id } ?: return
         _selectedRecordingId.value = found.id
         _activeRecording.value = found
-        val updatedSettings = found.settings.copy(
-            recordDirectoryLabel = _playbackSettings.value.recordDirectoryLabel
-        )
+        val currentGlobal = _playbackSettings.value
+        val updatedSettings = if (preserveLoadedSpeed) {
+            found.settings.copy(
+                timingMode = currentGlobal.timingMode,
+                customStepDelayMs = currentGlobal.customStepDelayMs ?: found.settings.customStepDelayMs,
+                speedMultiplierX = currentGlobal.speedMultiplierX,
+                speedSliderPosition = currentGlobal.speedSliderPosition,
+                speedMinMs = currentGlobal.speedMinMs,
+                speedMaxMs = currentGlobal.speedMaxMs,
+                speedStepMs = currentGlobal.speedStepMs,
+                recordDirectoryLabel = currentGlobal.recordDirectoryLabel
+            )
+        } else {
+            found.settings.copy(
+                customStepDelayMs = found.settings.customStepDelayMs ?: currentGlobal.customStepDelayMs,
+                recordDirectoryLabel = currentGlobal.recordDirectoryLabel
+            )
+        }
         _playbackSettings.value = updatedSettings
         fastTypingEngine.updateLiveSettings(updatedSettings)
         _statusText.value = "Selected: ${found.name} (${found.commands.size} keys)"
@@ -425,12 +444,11 @@ class MacroEngine(
                 val mult = cur.speedMultiplier()
                 cur.copy(
                     timingMode = TimingMode.ORIGINAL_TIMING,
-                    customStepDelayMs = null,
                     speedMultiplierX = mult,
                     speedSliderPosition = cur.multiplierToSliderPosition(mult)
                 )
             } else {
-                val ms = (cur.customStepDelayMs ?: cur.sliderPositionToCustomMs(cur.speedSliderPosition)).coerceIn(0L, 60_000L)
+                val ms = (cur.customStepDelayMs ?: cur.sliderPositionToCustomMs(cur.speedSliderPosition)).coerceAtLeast(0L)
                 cur.copy(
                     timingMode = TimingMode.CUSTOM_SPEED,
                     customStepDelayMs = ms,
@@ -443,7 +461,7 @@ class MacroEngine(
     fun updateSpeedSliderLive(position: Float) {
         val clampedPos = position.coerceIn(0f, 1f)
         updateSettings { cur ->
-            if (cur.timingMode == TimingMode.CUSTOM_SPEED || cur.customStepDelayMs != null) {
+            if (cur.isCustomSpeedMode()) {
                 val snappedMs = cur.sliderPositionToCustomMs(clampedPos)
                 cur.copy(
                     timingMode = TimingMode.CUSTOM_SPEED,
@@ -455,8 +473,7 @@ class MacroEngine(
                 cur.copy(
                     timingMode = TimingMode.ORIGINAL_TIMING,
                     speedMultiplierX = snappedMult,
-                    speedSliderPosition = cur.multiplierToSliderPosition(snappedMult),
-                    customStepDelayMs = null
+                    speedSliderPosition = cur.multiplierToSliderPosition(snappedMult)
                 )
             }
         }
@@ -471,8 +488,7 @@ class MacroEngine(
             cur.copy(
                 timingMode = TimingMode.ORIGINAL_TIMING,
                 speedMultiplierX = safeMult,
-                speedSliderPosition = cur.multiplierToSliderPosition(safeMult),
-                customStepDelayMs = null
+                speedSliderPosition = cur.multiplierToSliderPosition(safeMult)
             )
         }
     }
@@ -480,14 +496,14 @@ class MacroEngine(
     fun updateCustomSpeedMsLive(ms: Long?) {
         updateSettings { cur ->
             if (ms == null) {
+                val mult = cur.speedMultiplier()
                 cur.copy(
                     timingMode = TimingMode.ORIGINAL_TIMING,
-                    customStepDelayMs = null,
-                    speedMultiplierX = 1.0f,
-                    speedSliderPosition = 0.0f
+                    speedMultiplierX = mult,
+                    speedSliderPosition = cur.multiplierToSliderPosition(mult)
                 )
             } else {
-                val safeMs = ms.coerceIn(0L, 60_000L)
+                val safeMs = ms.coerceAtLeast(0L)
                 cur.copy(
                     timingMode = TimingMode.CUSTOM_SPEED,
                     customStepDelayMs = safeMs,
@@ -987,6 +1003,7 @@ class MacroEngine(
                 FloatingMode.HIDDEN -> FloatingOverlayService.ACTION_HIDE
                 FloatingMode.EXPANDED -> FloatingOverlayService.ACTION_SHOW_EXPANDED
                 FloatingMode.MINI -> FloatingOverlayService.ACTION_SHOW_MINI
+                FloatingMode.DOT -> FloatingOverlayService.ACTION_SHOW_DOT
             }
         }
         if (mode == FloatingMode.HIDDEN) {
@@ -1081,7 +1098,7 @@ class MacroEngine(
             }
             ShortcutAction.MINIMIZE_WINDOW -> setFloatingMode(FloatingMode.MINI)
             ShortcutAction.RESTORE_WINDOW -> {
-                if (_floatingMode.value == FloatingMode.MINI) {
+                if (_floatingMode.value == FloatingMode.MINI || _floatingMode.value == FloatingMode.DOT) {
                     setFloatingMode(FloatingMode.EXPANDED)
                 } else {
                     openMainWindowFromService()

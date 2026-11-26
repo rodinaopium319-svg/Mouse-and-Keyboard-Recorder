@@ -283,7 +283,7 @@ class RSMKFastTypingEngine(
                 normalizedCommands.first().keyLabel,
                 initialSettings,
                 PlaybackBenchmarkMetrics(
-                    requestedMultiplierX = initialSettings.speedMultiplier(),
+                    requestedMultiplierX = if (speedManager.isCustomDelayMode(initialSettings)) 1.0f else initialSettings.speedMultiplier(),
                     isCustomDelayMode = speedManager.isCustomDelayMode(initialSettings),
                     reference1xDurationMs = passRef1xMs,
                     expectedTargetDurationMs = initialExpectedTargetMs,
@@ -426,7 +426,7 @@ class RSMKFastTypingEngine(
                             (activeEndNs.toDouble() / 1_000_000.0 / index.toDouble()).toFloat()
                         } else 0f
                         return PlaybackBenchmarkMetrics(
-                            requestedMultiplierX = stepSettings.speedMultiplier(),
+                            requestedMultiplierX = if (speedManager.isCustomDelayMode(stepSettings)) 1.0f else stepSettings.speedMultiplier(),
                             isCustomDelayMode = speedManager.isCustomDelayMode(stepSettings),
                             reference1xDurationMs = passRef1xMs,
                             expectedTargetDurationMs = kotlin.math.round(deadlineClock.expectedTargetAccumMs).toLong(),
@@ -480,7 +480,7 @@ class RSMKFastTypingEngine(
                         cmd.keyLabel,
                         stepSettings,
                         PlaybackBenchmarkMetrics(
-                            requestedMultiplierX = stepSettings.speedMultiplier(),
+                            requestedMultiplierX = if (speedManager.isCustomDelayMode(stepSettings)) 1.0f else stepSettings.speedMultiplier(),
                             isCustomDelayMode = speedManager.isCustomDelayMode(stepSettings),
                             reference1xDurationMs = passRef1xMs,
                             expectedTargetDurationMs = kotlin.math.round(deadlineClock.expectedTargetAccumMs).toLong(),
@@ -512,7 +512,7 @@ class RSMKFastTypingEngine(
             } else 0f
 
             return PlaybackBenchmarkMetrics(
-                requestedMultiplierX = endSettings.speedMultiplier(),
+                requestedMultiplierX = if (speedManager.isCustomDelayMode(endSettings)) 1.0f else endSettings.speedMultiplier(),
                 isCustomDelayMode = speedManager.isCustomDelayMode(endSettings),
                 reference1xDurationMs = passRef1xMs,
                 expectedTargetDurationMs = kotlin.math.round(deadlineClock.expectedTargetAccumMs).toLong(),
