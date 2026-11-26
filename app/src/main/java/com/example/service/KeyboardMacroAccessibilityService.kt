@@ -20,6 +20,15 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
     private var lastObservedText: String = ""
 
     @Volatile
+    private var cachedFocusedNode: AccessibilityNodeInfo? = null
+    @Volatile
+    private var cachedSendButtonNode: AccessibilityNodeInfo? = null
+    @Volatile
+    private var confirmedEditedNodeKey: String? = null
+    @Volatile
+    private var confirmedEditedTimestampMs: Long = 0L
+
+    @Volatile
     private var pendingClearPackage: String? = null
     @Volatile
     private var pendingClearPreviousText: String? = null
@@ -34,6 +43,7 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        invalidateCaches()
         if (instance === this) {
             instance = null
         }
@@ -41,7 +51,7 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        // No-op
+        invalidateCaches()
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -59,17 +69,54 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             source.recycle()
             return
         }
+        val eventPkg = event.packageName?.toString()
         source?.recycle()
 
-        if (event.packageName?.toString() == packageName) return
+        if (eventPkg == packageName) return
 
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
-            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        ) {
-            lastObservedNodeHash = event.source?.hashCode() ?: 0
-            lastObservedText = event.text.joinToString("")
-            clearPendingSendState()
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                lastObservedNodeHash = event.source?.hashCode() ?: 0
+                lastObservedText = event.text.joinToString("")
+                cachedFocusedNode = null
+                cachedSendButtonNode = null
+                confirmedEditedNodeKey = null
+                confirmedEditedTimestampMs = 0L
+                clearPendingSendState()
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
+                lastObservedText = event.text.joinToString("")
+            }
         }
+    }
+
+    private fun invalidateCaches() {
+        cachedFocusedNode = null
+        cachedSendButtonNode = null
+        confirmedEditedNodeKey = null
+        confirmedEditedTimestampMs = 0L
+        clearPendingSendState()
+    }
+
+    private fun nodeIdentityKey(node: AccessibilityNodeInfo): String {
+        val pkg = node.packageName?.toString().orEmpty()
+        val viewId = node.viewIdResourceName.orEmpty()
+        return "$pkg:${node.windowId}:$viewId"
+    }
+
+    private fun isNodeConfirmedEdited(node: AccessibilityNodeInfo): Boolean {
+        val key = confirmedEditedNodeKey ?: return false
+        if (System.currentTimeMillis() - confirmedEditedTimestampMs > 60_000L) {
+            confirmedEditedNodeKey = null
+            return false
+        }
+        return key == nodeIdentityKey(node)
+    }
+
+    private fun markNodeConfirmedEdited(node: AccessibilityNodeInfo) {
+        confirmedEditedNodeKey = nodeIdentityKey(node)
+        confirmedEditedTimestampMs = System.currentTimeMillis()
     }
 
     fun isWaitingForPostSendClear(): Boolean {
@@ -78,11 +125,10 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             clearPendingSendState()
             return false
         }
-        val focused = findExternalFocusedInputNode() ?: run {
+        val focused = getValidFocusedInputNode() ?: run {
             clearPendingSendState()
             return false
         }
-        focused.refresh()
         if (focused.packageName?.toString() != pkg) {
             clearPendingSendState()
             return false
@@ -102,13 +148,26 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
         pendingClearTimestampMs = 0L
     }
 
+    fun performBackAction(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun insertBatchText(text: String): Boolean {
+        if (text.isEmpty()) return true
+        val focusedNode = getValidFocusedInputNode() ?: return false
+        if (focusedNode.isPassword) return false
+        return insertTextIntoNode(focusedNode, text)
+    }
+
+    fun dispatchSendOrImeEnterFromExternal(): Boolean {
+        val focusedNode = getValidFocusedInputNode() ?: return false
+        if (focusedNode.isPassword) return false
+        return dispatchSendOrImeEnter(focusedNode)
+    }
+
     fun executeCommand(
         cmd: KeyboardCommand,
         settings: MacroPlaybackSettings = MacroRecorderApplication.engine.playbackSettings.value
     ): Boolean {
-        val focusedNode = findExternalFocusedInputNode() ?: return false
-        focusedNode.refresh()
-
+        val focusedNode = getValidFocusedInputNode() ?: return false
         if (focusedNode.isPassword) {
             return false
         }
@@ -119,6 +178,29 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             KeyActionType.SHORTCUT -> executeShortcutOnNode(focusedNode, cmd, settings)
             KeyActionType.DELAY -> true
         }
+    }
+
+    private fun getValidFocusedInputNode(): AccessibilityNodeInfo? {
+        val cached = cachedFocusedNode
+        if (cached != null) {
+            val refreshed = runCatching { cached.refresh() }.getOrDefault(false)
+            if (refreshed &&
+                cached.isFocused &&
+                cached.isEditable &&
+                !cached.isPassword &&
+                cached.packageName?.toString() != packageName
+            ) {
+                return cached
+            }
+            cachedFocusedNode = null
+        }
+
+        val fresh = findExternalFocusedInputNode() ?: return null
+        runCatching { fresh.refresh() }
+        if (fresh.isEditable && !fresh.isPassword && fresh.packageName?.toString() != packageName) {
+            cachedFocusedNode = fresh
+        }
+        return fresh
     }
 
     private fun findExternalFocusedInputNode(): AccessibilityNodeInfo? {
@@ -144,7 +226,8 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
         val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText else null
         val showingHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.isShowingHintText else false
         val tooltip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.tooltipText else null
-        return resolveEditableText(
+        val alreadyConfirmed = isNodeConfirmedEdited(node)
+        val resolved = resolveEditableText(
             rawText = node.text,
             hintText = hint,
             isShowingHintText = showingHint,
@@ -152,8 +235,51 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             tooltipText = tooltip,
             extras = node.extras,
             selectionStart = node.textSelectionStart,
-            selectionEnd = node.textSelectionEnd
+            selectionEnd = node.textSelectionEnd,
+            confirmedRealText = alreadyConfirmed
         )
+        if (resolved.isEmpty()) {
+            return ""
+        }
+        if (!alreadyConfirmed && node.isEditable && isGhostPlaceholderViaSelectionProbe(node, resolved)) {
+            return ""
+        }
+        return resolved
+    }
+
+    /**
+     * Non-destructive runtime probe for custom/obfuscated composers (e.g. WhatsApp/custom EditTexts)
+     * that expose placeholder text in AccessibilityNodeInfo.text while omitting hintText and/or
+     * reporting non-zero selection ranges. Android TextView's ACTION_SET_SELECTION checks real
+     * underlying Editable length (0 on an empty composer showing only placeholder), so selecting
+     * (raw.length, raw.length) fails or clamps below raw.length on ghost placeholders, while
+     * succeeding on real user drafts (after which we restore the original selection).
+     */
+    private fun isGhostPlaceholderViaSelectionProbe(node: AccessibilityNodeInfo, resolvedText: String): Boolean {
+        val supportsSelection = node.actionList.any {
+            it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION
+        }
+        if (!supportsSelection) return false
+
+        val origStart = node.textSelectionStart
+        val origEnd = node.textSelectionEnd
+        val targetLen = resolvedText.length
+
+        val setOk = moveCursorAbsolute(node, targetLen)
+        val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        val probedEnd = node.textSelectionEnd
+
+        if (!setOk || (refreshed && probedEnd < targetLen)) {
+            return true
+        }
+
+        // Real editable text confirmed -> restore original cursor/selection if it differed
+        if (origStart >= 0 && origEnd >= 0 && (origStart != targetLen || origEnd != targetLen)) {
+            moveCursorRange(node, origStart.coerceIn(0, targetLen), origEnd.coerceIn(0, targetLen))
+            runCatching { node.refresh() }
+        }
+        markNodeConfirmedEdited(node)
+        return false
     }
 
     private fun insertTextIntoNode(node: AccessibilityNodeInfo, text: String): Boolean {
@@ -173,7 +299,6 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             if (s == e) {
                 s to s
             } else {
-                // Only collapse to end if selection looks like an active IME span glitch during rapid append
                 maxOf(s, e) to maxOf(s, e)
             }
         }
@@ -184,12 +309,11 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
         }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
         if (ok) {
+            markNodeConfirmedEdited(node)
             val newCursor = (insertStart + text.length).coerceIn(0, updated.length)
-            val selBundle = Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursor)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor)
-            }
-            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selBundle)
+            moveCursorAbsolute(node, newCursor)
+        } else {
+            cachedFocusedNode = null
         }
         return ok
     }
@@ -241,11 +365,8 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
                 }
                 val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
                 if (ok) {
-                    val selBundle = Bundle().apply {
-                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursor)
-                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor)
-                    }
-                    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selBundle)
+                    if (newText.isNotEmpty()) markNodeConfirmedEdited(node) else confirmedEditedNodeKey = null
+                    moveCursorAbsolute(node, newCursor)
                 }
                 ok
             }
@@ -261,7 +382,10 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
                 }
                 val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
-                if (ok) moveCursorAbsolute(node, pos.coerceIn(0, newText.length))
+                if (ok) {
+                    if (newText.isNotEmpty()) markNodeConfirmedEdited(node) else confirmedEditedNodeKey = null
+                    moveCursorAbsolute(node, pos.coerceIn(0, newText.length))
+                }
                 ok
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> moveCursorBy(node, -1)
@@ -278,18 +402,19 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
         val pkg = focusedNode.packageName?.toString()
 
         // 1. Prefer verified Send button node in chat apps (WhatsApp, Telegram, etc.)
-        //    so multi-line chat composers actually SEND instead of inserting a newline!
         val sendBtn = findVerifiedSendButtonNode(focusedNode)
         if (sendBtn != null) {
             val clicked = sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            sendBtn.recycle()
             if (clicked) {
+                confirmedEditedNodeKey = null
                 if (preSendText.isNotEmpty() && pkg != null) {
                     pendingClearPackage = pkg
                     pendingClearPreviousText = preSendText
                     pendingClearTimestampMs = System.currentTimeMillis()
                 }
                 return true
+            } else {
+                cachedSendButtonNode = null
             }
         }
 
@@ -297,6 +422,7 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val imeSent = focusedNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             if (imeSent) {
+                confirmedEditedNodeKey = null
                 if (preSendText.isNotEmpty() && pkg != null) {
                     pendingClearPackage = pkg
                     pendingClearPreviousText = preSendText
@@ -316,17 +442,61 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
 
     private fun findVerifiedSendButtonNode(focusedNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val targetPkg = focusedNode.packageName?.toString() ?: return null
-        val root = findWindowRootForPackage(targetPkg) ?: return null
-
         val inputRect = Rect()
         focusedNode.getBoundsInScreen(inputRect)
 
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var bestMatch: AccessibilityNodeInfo? = null
+        // Fast-path 1: Reuse cached Send button only if refresh + strict Send verification pass
+        // (prevents accidentally clicking Mic after text clears)
+        val cachedBtn = cachedSendButtonNode
+        if (cachedBtn != null) {
+            val refreshed = runCatching { cachedBtn.refresh() }.getOrDefault(false)
+            if (refreshed &&
+                cachedBtn.packageName?.toString() == targetPkg &&
+                cachedBtn.isClickable &&
+                cachedBtn.isEnabled &&
+                !cachedBtn.isEditable &&
+                !cachedBtn.isPassword &&
+                isVerifiedSendControl(cachedBtn, inputRect)
+            ) {
+                return cachedBtn
+            }
+            cachedSendButtonNode = null
+        }
 
-        while (queue.isNotEmpty()) {
+        // Fast-path 2: Search ancestors near composer bar (1..3 levels up) instead of scanning full chat RecyclerView
+        var ancestor: AccessibilityNodeInfo? = focusedNode.parent
+        var depth = 0
+        while (ancestor != null && depth < 4) {
+            val foundLocal = bfsSendControl(ancestor, targetPkg, inputRect, maxNodes = 45)
+            if (foundLocal != null) {
+                cachedSendButtonNode = foundLocal
+                return foundLocal
+            }
+            ancestor = ancestor.parent
+            depth++
+        }
+
+        // Fallback 3: Full window BFS
+        val root = findWindowRootForPackage(targetPkg) ?: return null
+        val foundRoot = bfsSendControl(root, targetPkg, inputRect, maxNodes = 600)
+        if (foundRoot != null) {
+            cachedSendButtonNode = foundRoot
+        }
+        return foundRoot
+    }
+
+    private fun bfsSendControl(
+        startNode: AccessibilityNodeInfo,
+        targetPkg: String,
+        inputRect: Rect,
+        maxNodes: Int
+    ): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(startNode)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < maxNodes) {
             val candidate = queue.removeFirst()
+            visited++
             if (candidate.packageName?.toString() == targetPkg &&
                 candidate.isClickable &&
                 candidate.isEnabled &&
@@ -334,14 +504,13 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
                 !candidate.isPassword &&
                 isVerifiedSendControl(candidate, inputRect)
             ) {
-                bestMatch = candidate
-                break
+                return candidate
             }
             for (i in 0 until candidate.childCount) {
                 candidate.getChild(i)?.let { queue.add(it) }
             }
         }
-        return bestMatch
+        return null
     }
 
     private fun findWindowRootForPackage(targetPkg: String): AccessibilityNodeInfo? {
@@ -366,7 +535,6 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        // Must sit adjacent to the focused composer bar vertically (never top toolbar / list item)
         if (!inputRect.isEmpty && (rect.bottom < inputRect.top - 140 || rect.top > inputRect.bottom + 140)) {
             return false
         }
@@ -374,7 +542,6 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
         val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
         val viewId = node.viewIdResourceName?.trim()?.lowercase().orEmpty()
 
-        // Strictly reject mic / voice note / attach / camera / emoji buttons
         val forbiddenTerms = listOf("voice", "audio", "record", "mic", "attach", "camera", "emoji", "sticker", "صوت", "مرفق", "كاميرا")
         if (forbiddenTerms.any { desc.contains(it) || viewId.contains(it) }) {
             return false
@@ -405,18 +572,14 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
                 }
                 KeyEvent.KEYCODE_A -> {
                     val len = extractEditableText(node).length
-                    val b = Bundle().apply {
-                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
-                    }
-                    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, b)
+                    moveCursorRange(node, 0, len)
                 }
                 KeyEvent.KEYCODE_C -> node.performAction(AccessibilityNodeInfo.ACTION_COPY)
                 KeyEvent.KEYCODE_V -> {
                     clearPendingSendState()
                     val pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                     if (pasted) {
-                        node.refresh()
+                        runCatching { node.refresh() }
                         val endPos = extractEditableText(node).length
                         moveCursorAbsolute(node, endPos)
                     }
@@ -437,9 +600,13 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
     }
 
     private fun moveCursorAbsolute(node: AccessibilityNodeInfo, pos: Int): Boolean {
+        return moveCursorRange(node, pos, pos)
+    }
+
+    private fun moveCursorRange(node: AccessibilityNodeInfo, start: Int, end: Int): Boolean {
         val b = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, pos)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, pos)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
         }
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, b)
     }
@@ -460,6 +627,17 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             private set
 
         fun isRunning(): Boolean = instance != null
+
+        internal fun stripInvisibleFormatChars(text: CharSequence?): String {
+            if (text.isNullOrEmpty()) return ""
+            val sb = StringBuilder(text.length)
+            for (i in text.indices) {
+                val ch = text[i]
+                if (Character.getType(ch) == Character.FORMAT.toInt()) continue
+                sb.append(ch)
+            }
+            return sb.toString()
+        }
 
         internal fun normalizeForHintComparison(text: CharSequence?): String {
             if (text.isNullOrEmpty()) return ""
@@ -483,7 +661,12 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
                     lastWasSpace = false
                 }
             }
-            return sb.toString().trim()
+            val cleaned = sb.toString().trim()
+            return if (cleaned.endsWith(":") || cleaned.endsWith("：")) {
+                cleaned.dropLast(1).trim()
+            } else {
+                cleaned
+            }
         }
 
         internal fun resolveEditableText(
@@ -494,7 +677,8 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             tooltipText: CharSequence?,
             extras: Bundle?,
             selectionStart: Int,
-            selectionEnd: Int
+            selectionEnd: Int,
+            confirmedRealText: Boolean = false
         ): String {
             if (isShowingHintText) return ""
             val compatBoolProps = extras?.getInt(COMPAT_BOOLEAN_PROPERTY_KEY, 0) ?: 0
@@ -503,18 +687,40 @@ class KeyboardMacroAccessibilityService : AccessibilityService() {
             val raw = rawText?.toString() ?: ""
             if (raw.isEmpty()) return ""
 
+            // Only invisible bidi/format characters (e.g. LRM/RLM) with zero actual glyphs
+            if (stripInvisibleFormatChars(raw).isEmpty()) return ""
+
             val noCursorAfterText = selectionStart <= 0 && selectionEnd <= 0
             val rawNorm = normalizeForHintComparison(raw)
             if (rawNorm.isEmpty()) {
-                return if (noCursorAfterText) "" else raw
+                return if (noCursorAfterText && !confirmedRealText) "" else raw
             }
 
-            if (noCursorAfterText) {
+            if (!confirmedRealText) {
+                val extraHintValues = buildList {
+                    extras?.let { bundle ->
+                        for (key in bundle.keySet()) {
+                            if (key.contains("hint", ignoreCase = true) ||
+                                key.contains("placeholder", ignoreCase = true)
+                            ) {
+                                @Suppress("DEPRECATION")
+                                when (val v = bundle.get(key)) {
+                                    is CharSequence -> add(v)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Always compare normalized text against explicit hints and metadata regardless of
+                // selectionStart/selectionEnd, because custom composers (e.g., WhatsApp MentionableEntry)
+                // can expose non-zero selection ranges or stale flags alongside placeholder text.
                 val explicitHints = listOfNotNull(
                     hintText,
                     extras?.getCharSequence(COMPAT_HINT_TEXT_KEY),
                     extras?.getCharSequence(CORE_COMPAT_HINT_TEXT_KEY)
-                )
+                ) + extraHintValues
+
                 for (candidate in explicitHints) {
                     val hintNorm = normalizeForHintComparison(candidate)
                     if (hintNorm.isNotEmpty() && rawNorm == hintNorm) {

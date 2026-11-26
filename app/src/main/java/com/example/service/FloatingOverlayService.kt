@@ -851,7 +851,7 @@ private fun ExpandedFloatingWindow(
                                 "—"
                             }
                             Text(
-                                text = "Req $reqLbl • Measured $measLbl (${benchmarkMetrics.actualElapsedMs}ms / Ref ${benchmarkMetrics.reference1xDurationMs}ms)",
+                                text = "Req $reqLbl • Meas $measLbl [${benchmarkMetrics.executionPathLabel}] (${benchmarkMetrics.actualElapsedMs}ms)",
                                 fontSize = 10.sp,
                                 color = WinPalette.TextSecondary,
                                 maxLines = 1,

@@ -93,6 +93,8 @@ fun MainRecorderScreen(
     connectedKeyboards: List<ConnectedKeyboardInfo>,
     accessibilityConnected: Boolean,
     overlayPermissionGranted: Boolean,
+    fastImeEnabled: Boolean = false,
+    fastImeSelected: Boolean = false,
     inAppCaptureText: String,
     inAppPlaybackPreviewText: String,
     onSelectRecording: (String) -> Unit,
@@ -109,6 +111,8 @@ fun MainRecorderScreen(
     onOpenSystemGuide: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenImeSettings: () -> Unit = {},
+    onShowImePicker: () -> Unit = {},
     onRecordToggle: () -> Unit,
     onPauseResumeRecord: () -> Unit,
     onStopAll: () -> Unit,
@@ -654,7 +658,16 @@ fun MainRecorderScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
+                    WindowsCheckbox(
+                        checked = settings.smartBatchText,
+                        label = "Smart batch plain text (Fast 5X–50X, keeps Enter & shortcuts separate)",
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(smartBatchText = checked) }
+                        },
+                        testTag = "smart_batch_text_checkbox"
+                    )
+                    Spacer(Modifier.height(4.dp))
                     // Honest Requested vs Measured Speed & Duration Telemetry Box
                     Column(
                         modifier = Modifier
@@ -697,14 +710,33 @@ fun MainRecorderScreen(
                                 fontSize = 10.5.sp,
                                 color = WinPalette.TextSecondary
                             )
-                            if (benchmarkMetrics.actualAchievedMultiplierX > 0f &&
-                                benchmarkMetrics.requestedMultiplierX > 1.25f &&
-                                benchmarkMetrics.actualAchievedMultiplierX < benchmarkMetrics.requestedMultiplierX * 0.85f
-                            ) {
-                                Text(
-                                    text = "Note: Real speedup is bounded by Android Accessibility IPC & target app processing latency.",
-                                    fontSize = 10.sp,
-                                    color = WinPalette.PauseAmber
+                            Text(
+                                text = "Path: ${benchmarkMetrics.executionPathLabel} (${benchmarkMetrics.dispatchedBatches} dispatches)",
+                                fontSize = 10.5.sp,
+                                color = WinPalette.TextPrimary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    fastImeSelected -> "Hybrid Fast IME: ACTIVE (Fastest Direct Input)"
+                                    fastImeEnabled -> "Hybrid Fast IME: Enabled (Switch keyboard for max speed)"
+                                    else -> "Optional: Enable Fast IME for direct 20X–50X typing"
+                                },
+                                fontSize = 10.sp,
+                                color = if (fastImeSelected) WinPalette.PlayGreen else WinPalette.TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!fastImeSelected) {
+                                WindowsButton(
+                                    text = if (fastImeEnabled) "Switch IME" else "Enable IME",
+                                    onClick = if (fastImeEnabled) onShowImePicker else onOpenImeSettings,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp),
+                                    modifier = Modifier.height(22.dp)
                                 )
                             }
                         }
@@ -1101,6 +1133,23 @@ fun MainRecorderScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = when {
+                    fastImeSelected -> "IME: ACTIVE"
+                    fastImeEnabled -> "IME: READY"
+                    else -> "IME: OFF"
+                },
+                fontSize = 11.sp,
+                color = when {
+                    fastImeSelected -> WinPalette.PlayGreen
+                    fastImeEnabled -> WinPalette.PauseAmber
+                    else -> WinPalette.TextSecondary
+                },
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.clickable(
+                    onClick = if (fastImeEnabled) onShowImePicker else onOpenImeSettings
+                )
             )
             Text(
                 text = if (accessibilityConnected) "Service: ON" else "Service: OFF",

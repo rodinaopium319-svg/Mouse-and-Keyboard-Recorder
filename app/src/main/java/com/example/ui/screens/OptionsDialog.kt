@@ -60,6 +60,7 @@ fun OptionsDialog(
     var directoryLabel by remember(currentSettings) { mutableStateOf(currentSettings.recordDirectoryLabel) }
     var doNotStopOnManualKey by remember(currentSettings) { mutableStateOf(currentSettings.doNotStopOnManualKey) }
     var doNotShowProgressWindow by remember(currentSettings) { mutableStateOf(currentSettings.doNotShowProgressWindow) }
+    var smartBatchText by remember(currentSettings) { mutableStateOf(currentSettings.smartBatchText) }
     var preStartDelayMs by remember(currentSettings) { mutableStateOf(currentSettings.preStartDelayMs.toInt()) }
     var enterKeyBehavior by remember(currentSettings) { mutableStateOf(currentSettings.enterKeyBehavior) }
     var defaultWindowsLayout by remember(currentSettings) { mutableStateOf(currentSettings.defaultWindowsLayout) }
@@ -215,6 +216,11 @@ fun OptionsDialog(
                             label = "Do not show progress window when repeating",
                             onCheckedChange = { doNotShowProgressWindow = it }
                         )
+                        WindowsCheckbox(
+                            checked = smartBatchText,
+                            label = "Smart batch plain text (fast 5X-50X, keeps Enter & shortcuts separate)",
+                            onCheckedChange = { smartBatchText = it }
+                        )
                         Spacer(Modifier.height(4.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -244,6 +250,7 @@ fun OptionsDialog(
                                         recordDirectoryLabel = directoryLabel.ifBlank { "Documents/MouseAndKeyboardRecorder/Records" },
                                         doNotStopOnManualKey = doNotStopOnManualKey,
                                         doNotShowProgressWindow = doNotShowProgressWindow,
+                                        smartBatchText = smartBatchText,
                                         preStartDelayMs = preStartDelayMs.toLong(),
                                         enterKeyBehavior = enterKeyBehavior,
                                         defaultWindowsLayout = defaultWindowsLayout

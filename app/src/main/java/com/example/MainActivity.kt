@@ -174,6 +174,8 @@ class MainActivity : ComponentActivity() {
                 val connectedKeyboards by engine.shortcutManager.inputMonitor.connectedKeyboards.collectAsStateWithLifecycle()
                 val accessibilityConnected by engine.accessibilityConnected.collectAsStateWithLifecycle()
                 val overlayGranted by engine.overlayPermissionGranted.collectAsStateWithLifecycle()
+                val fastImeEnabled by engine.fastImeEnabled.collectAsStateWithLifecycle()
+                val fastImeSelected by engine.fastImeSelected.collectAsStateWithLifecycle()
                 val inAppCaptureText by engine.inAppCaptureText.collectAsStateWithLifecycle()
                 val inAppPlaybackPreviewText by engine.inAppPlaybackPreviewText.collectAsStateWithLifecycle()
 
@@ -212,6 +214,8 @@ class MainActivity : ComponentActivity() {
                             connectedKeyboards = connectedKeyboards,
                             accessibilityConnected = accessibilityConnected,
                             overlayPermissionGranted = overlayGranted,
+                            fastImeEnabled = fastImeEnabled,
+                            fastImeSelected = fastImeSelected,
                             inAppCaptureText = inAppCaptureText,
                             inAppPlaybackPreviewText = inAppPlaybackPreviewText,
                             onSelectRecording = { engine.selectRecording(it) },
@@ -247,6 +251,8 @@ class MainActivity : ComponentActivity() {
                             onOpenSystemGuide = { showSystemGuideDialog = true },
                             onOpenAccessibilitySettings = { openAccessibilitySettings() },
                             onOpenOverlaySettings = { openOverlayPermissionSettings() },
+                            onOpenImeSettings = { openImeSettings() },
+                            onShowImePicker = { showImePicker() },
                             onRecordToggle = {
                                 when (recorderStatus) {
                                     RecorderStatus.IDLE -> engine.startRecording()
@@ -344,8 +350,12 @@ class MainActivity : ComponentActivity() {
                     SystemGuideDialog(
                         accessibilityConnected = accessibilityConnected,
                         overlayPermissionGranted = overlayGranted,
+                        fastImeEnabled = fastImeEnabled,
+                        fastImeSelected = fastImeSelected,
                         onOpenAccessibilitySettings = { openAccessibilitySettings() },
                         onOpenOverlaySettings = { openOverlayPermissionSettings() },
+                        onOpenImeSettings = { openImeSettings() },
+                        onShowImePicker = { showImePicker() },
                         onDismiss = { showSystemGuideDialog = false }
                     )
                 }
@@ -488,5 +498,23 @@ class MainActivity : ComponentActivity() {
             Toast.LENGTH_LONG
         ).show()
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
+    private fun openImeSettings() {
+        Toast.makeText(
+            this,
+            "Enable 'Macro Fast IME (AR/EN)' then select it as your active keyboard for maximum playback speed",
+            Toast.LENGTH_LONG
+        ).show()
+        startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+    }
+
+    private fun showImePicker() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+        if (imm != null) {
+            imm.showInputMethodPicker()
+        } else {
+            openImeSettings()
+        }
     }
 }

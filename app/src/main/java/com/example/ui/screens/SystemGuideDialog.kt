@@ -47,8 +47,12 @@ import com.example.ui.theme.WinPalette
 fun SystemGuideDialog(
     accessibilityConnected: Boolean,
     overlayPermissionGranted: Boolean,
+    fastImeEnabled: Boolean = false,
+    fastImeSelected: Boolean = false,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenImeSettings: () -> Unit = {},
+    onShowImePicker: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -130,6 +134,34 @@ fun SystemGuideDialog(
                                 color = if (overlayPermissionGranted) WinPalette.PlayGreen else WinPalette.RecordRed
                             )
                             WindowsButton("Grant Overlay", onClick = onOpenOverlaySettings)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = when {
+                                    fastImeSelected -> "Fast Macro IME: ACTIVE"
+                                    fastImeEnabled -> "Fast Macro IME: ENABLED"
+                                    else -> "Fast Macro IME: DISABLED"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = when {
+                                    fastImeSelected -> WinPalette.PlayGreen
+                                    fastImeEnabled -> WinPalette.PauseAmber
+                                    else -> WinPalette.TextSecondary
+                                }
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (!fastImeEnabled) {
+                                    WindowsButton("Enable IME", onClick = onOpenImeSettings)
+                                } else {
+                                    WindowsButton("Switch Keyboard", onClick = onShowImePicker)
+                                }
+                            }
                         }
                     }
 

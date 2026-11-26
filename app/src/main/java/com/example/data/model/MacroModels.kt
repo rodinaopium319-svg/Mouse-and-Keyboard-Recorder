@@ -77,6 +77,7 @@ data class MacroPlaybackSettings(
     val defaultWindowsLayout: WindowsKeyboardLayout = WindowsKeyboardLayout.AUTO_DETECT,
     val doNotStopOnManualKey: Boolean = false,
     val doNotShowProgressWindow: Boolean = false,
+    val smartBatchText: Boolean = true,
     val recordDirectoryLabel: String = "Documents/MouseAndKeyboardRecorder/Records"
 ) {
     fun normalizedSpeedRange(): Triple<Long, Long, Long> {
@@ -171,6 +172,27 @@ data class MacroPlaybackSettings(
         }
     }
 
+    fun effectiveMaxBatchChars(): Int {
+        if (!smartBatchText) return 1
+        if (timingMode == TimingMode.CUSTOM_SPEED || customStepDelayMs != null) {
+            val ms = effectiveCustomDelayMs()
+            return when {
+                ms <= 5L -> 200
+                ms <= 20L -> 48
+                ms <= 50L -> 12
+                else -> 1
+            }
+        }
+        val mult = speedMultiplier()
+        return when {
+            mult < 1.5f -> 1
+            mult < 5.0f -> 4
+            mult < 15.0f -> 16
+            mult < 30.0f -> 48
+            else -> 200
+        }
+    }
+
     fun repeatGapTotalMs(): Long {
         if (!delayBetweenRepeatsEnabled) return 0L
         return ((delayHours * 3600L) + (delayMinutes * 60L) + delaySeconds) * 1000L
@@ -192,6 +214,8 @@ data class PlaybackBenchmarkMetrics(
     val actualAchievedMultiplierX: Float = 0f,
     val completedCommands: Int = 0,
     val totalCommands: Int = 0,
+    val dispatchedBatches: Int = 0,
+    val executionPathLabel: String = "Idle",
     val isRunning: Boolean = false,
     val lastPassTimestampMs: Long = 0L
 )

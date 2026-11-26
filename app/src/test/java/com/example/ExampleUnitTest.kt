@@ -881,7 +881,7 @@ class ExampleUnitTest {
         )
         assertEquals("مرحبا ", preservedDraft)
 
-        // Case 6: User manually typed exact word matching hint with active cursor at end (> 0)
+        // Case 6: User manually typed exact word matching hint (confirmed real editable text via selection probe)
         val userTypedHintWord = com.example.service.KeyboardMacroAccessibilityService.resolveEditableText(
             rawText = "الرسالة",
             hintText = "الرسالة",
@@ -890,7 +890,8 @@ class ExampleUnitTest {
             tooltipText = null,
             extras = null,
             selectionStart = 7,
-            selectionEnd = 7
+            selectionEnd = 7,
+            confirmedRealText = true
         )
         assertEquals("الرسالة", userTypedHintWord)
     }

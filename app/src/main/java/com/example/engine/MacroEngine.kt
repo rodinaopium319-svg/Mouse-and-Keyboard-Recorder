@@ -21,6 +21,7 @@ import com.example.data.model.TimingMode
 import com.example.data.model.WindowsKeyboardLayout
 import com.example.service.FloatingOverlayService
 import com.example.service.KeyboardMacroAccessibilityService
+import com.example.service.MacroFastInputMethodService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +81,12 @@ class MacroEngine(
 
     private val _overlayPermissionGranted = MutableStateFlow(false)
     val overlayPermissionGranted: StateFlow<Boolean> = _overlayPermissionGranted.asStateFlow()
+
+    private val _fastImeEnabled = MutableStateFlow(false)
+    val fastImeEnabled: StateFlow<Boolean> = _fastImeEnabled.asStateFlow()
+
+    private val _fastImeSelected = MutableStateFlow(false)
+    val fastImeSelected: StateFlow<Boolean> = _fastImeSelected.asStateFlow()
 
     private val _currentStepIndex = MutableStateFlow(-1)
     val currentStepIndex: StateFlow<Int> = _currentStepIndex.asStateFlow()
@@ -183,8 +190,12 @@ class MacroEngine(
     }
 
     fun refreshSystemPermissions() {
-        _overlayPermissionGranted.value = Settings.canDrawOverlays(appContext)
-        _accessibilityConnected.value = KeyboardMacroAccessibilityService.isRunning()
+        runCatching {
+            _overlayPermissionGranted.value = Settings.canDrawOverlays(appContext)
+            _accessibilityConnected.value = KeyboardMacroAccessibilityService.isRunning()
+            _fastImeEnabled.value = MacroFastInputMethodService.isImeEnabled(appContext)
+            _fastImeSelected.value = MacroFastInputMethodService.isImeSelected(appContext)
+        }
     }
 
     fun setAccessibilityConnected(connected: Boolean) {
@@ -780,10 +791,13 @@ class MacroEngine(
                             }
                         }
                     },
-                    onStepDispatch = { cmd, stepSettings -> dispatchCommand(cmd, stepSettings) },
+                    onBatchDispatch = { chunk, batchText, stepSettings ->
+                        dispatchBatch(chunk, batchText, stepSettings)
+                    },
                     onProgressUpdate = { stepIdx, cmdLabel, stepSettings, metrics ->
                         _currentStepIndex.value = stepIdx
-                        _statusText.value = "Playing #$iteration • Step ${stepIdx + 1}/${commands.size}: $cmdLabel (${stepSettings.speedDisplayLabel()})"
+                        val pathTag = if (metrics.executionPathLabel != "Idle") " [${metrics.executionPathLabel}]" else ""
+                        _statusText.value = "Playing #$iteration • Step ${stepIdx + 1}/${commands.size}: $cmdLabel (${stepSettings.speedDisplayLabel()}$pathTag)"
                         _benchmarkMetrics.value = metrics
                     }
                 )
@@ -858,24 +872,54 @@ class MacroEngine(
         )
     }
 
-    private fun dispatchCommand(cmd: KeyboardCommand, settings: MacroPlaybackSettings) {
-        if (cmd.type == KeyActionType.DELAY) return
+    private fun dispatchBatch(
+        chunk: List<KeyboardCommand>,
+        batchText: String?,
+        settings: MacroPlaybackSettings
+    ): String {
+        if (chunk.isEmpty()) return "Idle"
+
+        if (chunk.size > 1 && batchText != null) {
+            val customExecutor = externalCommandExecutor
+            if (customExecutor != null && !_isMainActivityForeground.value) {
+                for (c in chunk) customExecutor(c, settings)
+                return "Custom Hook"
+            }
+            if (!_isMainActivityForeground.value) {
+                val ime = MacroFastInputMethodService.instance?.takeIf { it.isInputConnectionReady() }
+                if (ime != null && ime.commitTextBatch(batchText)) {
+                    return "Hybrid IME"
+                }
+                val acc = KeyboardMacroAccessibilityService.instance
+                if (acc != null && acc.insertBatchText(batchText)) {
+                    return "Acc Batch"
+                }
+            }
+            _inAppPlaybackPreviewText.value += batchText
+            return "In-App Preview"
+        }
+
+        val cmd = chunk.first()
+        if (cmd.type == KeyActionType.DELAY) return "Delay"
 
         val customExecutor = externalCommandExecutor
-        val injectedExternally = if (customExecutor != null && !_isMainActivityForeground.value) {
-            customExecutor(cmd, settings)
-        } else {
-            val accService = KeyboardMacroAccessibilityService.instance
-            if (accService != null && !_isMainActivityForeground.value) {
-                accService.executeCommand(cmd, settings)
-            } else {
-                false
+        if (customExecutor != null && !_isMainActivityForeground.value) {
+            if (customExecutor(cmd, settings)) return "Custom Hook"
+        }
+
+        if (!_isMainActivityForeground.value) {
+            val ime = MacroFastInputMethodService.instance?.takeIf { it.isInputConnectionReady() }
+            val acc = KeyboardMacroAccessibilityService.instance
+            if (ime != null && ime.executeCommand(cmd, settings, acc)) {
+                return "Hybrid IME"
+            }
+            if (acc != null && acc.executeCommand(cmd, settings)) {
+                return "Acc Key-by-Key"
             }
         }
 
-        if (!injectedExternally) {
-            applyToInAppPreview(cmd)
-        }
+        applyToInAppPreview(cmd)
+        return "In-App Preview"
     }
 
     private fun applyToInAppPreview(cmd: KeyboardCommand) {
@@ -1056,6 +1100,15 @@ class MacroEngine(
             return readPlaybackStatus() == PlaybackStatus.PLAYING
         }
 
+        internal fun isBatchablePlainTextCommand(cmd: KeyboardCommand): Boolean {
+            if (cmd.modifiers != 0) return false
+            return when (cmd.type) {
+                KeyActionType.TEXT_CHAR -> cmd.textValue.isNotEmpty()
+                KeyActionType.SPECIAL_KEY -> cmd.keyCode == KeyEvent.KEYCODE_SPACE && cmd.textValue == " "
+                else -> false
+            }
+        }
+
         internal suspend fun executePlaybackPass(
             commands: List<KeyboardCommand>,
             iteration: Int = 1,
@@ -1064,7 +1117,8 @@ class MacroEngine(
             nanoClock: () -> Long,
             delayProvider: suspend (Long) -> Unit,
             waitForPostSendClear: suspend () -> Unit = {},
-            onStepDispatch: (KeyboardCommand, MacroPlaybackSettings) -> Unit,
+            onStepDispatch: (KeyboardCommand, MacroPlaybackSettings) -> Unit = { _, _ -> },
+            onBatchDispatch: ((List<KeyboardCommand>, String?, MacroPlaybackSettings) -> String)? = null,
             onProgressUpdate: (Int, String, MacroPlaybackSettings, PlaybackBenchmarkMetrics) -> Unit = { _, _, _, _ -> }
         ): PlaybackBenchmarkMetrics? {
             if (commands.isEmpty()) return null
@@ -1087,6 +1141,8 @@ class MacroEngine(
                     actualAchievedMultiplierX = 0f,
                     completedCommands = 0,
                     totalCommands = commands.size,
+                    dispatchedBatches = 0,
+                    executionPathLabel = "Starting",
                     isRunning = true,
                     lastPassTimestampMs = System.currentTimeMillis()
                 )
@@ -1097,8 +1153,11 @@ class MacroEngine(
             var targetDeadlineNs = 0.0
             var expectedTargetAccumMs = 0.0
             var lastUiProgressUpdateNs = 0L
+            var dispatchedBatches = 0
+            var lastExecPath = "Idle"
 
-            for ((index, cmd) in commands.withIndex()) {
+            var index = 0
+            while (index < commands.size) {
                 if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
                     val pauseStartNs = nanoClock()
                     while (readPlaybackStatus() == PlaybackStatus.PAUSED) {
@@ -1110,11 +1169,39 @@ class MacroEngine(
                     return null
                 }
 
-                // Read live settings on every step so speed changes (1X..50X or Custom ms) apply immediately!
+                // Read live settings before each chunk so speed / batching updates apply mid-run!
                 val stepSettings = readSettings()
-                val stepDelayDoubleMs = stepSettings.computeStepDelayDoubleMs(cmd.delayBeforeMs)
-                expectedTargetAccumMs += stepDelayDoubleMs
-                targetDeadlineNs += stepDelayDoubleMs * 1_000_000.0
+                val maxBatch = if (onBatchDispatch != null || stepSettings.smartBatchText) {
+                    stepSettings.effectiveMaxBatchChars().coerceAtLeast(1)
+                } else {
+                    1
+                }
+
+                var endExclusive = index + 1
+                if (maxBatch > 1 && isBatchablePlainTextCommand(commands[index])) {
+                    while (endExclusive < commands.size &&
+                        (endExclusive - index) < maxBatch &&
+                        isBatchablePlainTextCommand(commands[endExclusive])
+                    ) {
+                        endExclusive++
+                    }
+                }
+
+                val chunk = commands.subList(index, endExclusive)
+                val batchText = if (chunk.size > 1) {
+                    buildString(chunk.size) {
+                        for (c in chunk) append(c.textValue)
+                    }
+                } else {
+                    null
+                }
+
+                var chunkDelayDoubleMs = 0.0
+                for (c in chunk) {
+                    chunkDelayDoubleMs += stepSettings.computeStepDelayDoubleMs(c.delayBeforeMs)
+                }
+                expectedTargetAccumMs += chunkDelayDoubleMs
+                targetDeadlineNs += chunkDelayDoubleMs * 1_000_000.0
 
                 val activeBeforeWaitNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
                 val waitNsNeeded = (targetDeadlineNs - activeBeforeWaitNs.toDouble()).coerceAtLeast(0.0)
@@ -1132,7 +1219,7 @@ class MacroEngine(
                     if (!ok) return null
                 }
 
-                if (cmd.type != KeyActionType.DELAY) {
+                if (chunk.first().type != KeyActionType.DELAY) {
                     waitForPostSendClear()
                 }
                 if (readPlaybackStatus() == PlaybackStatus.PAUSED) {
@@ -1144,31 +1231,42 @@ class MacroEngine(
                 }
                 if (readPlaybackStatus() != PlaybackStatus.PLAYING) return null
 
-                onStepDispatch(cmd, stepSettings)
+                dispatchedBatches++
+                lastExecPath = if (onBatchDispatch != null) {
+                    onBatchDispatch(chunk, batchText, stepSettings)
+                } else {
+                    for (cmdInChunk in chunk) {
+                        onStepDispatch(cmdInChunk, stepSettings)
+                    }
+                    if (chunk.size > 1) "Batch" else "Key-by-Key"
+                }
 
+                val completedCount = endExclusive
                 val postDispatchActiveNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
                 // Rebase deadline clock only if actual execution slipped >50ms behind schedule
                 if (postDispatchActiveNs.toDouble() - targetDeadlineNs > 50_000_000.0) {
                     targetDeadlineNs = postDispatchActiveNs.toDouble()
                 }
 
+                val isLast = endExclusive >= commands.size
                 val shouldRefreshUi = waitMsNeeded >= 10L ||
                     index == 0 ||
-                    index == commands.lastIndex ||
+                    isLast ||
                     (postDispatchActiveNs - lastUiProgressUpdateNs) >= 40_000_000L
 
                 if (shouldRefreshUi) {
                     lastUiProgressUpdateNs = postDispatchActiveNs
                     val activeElapsedMs = (postDispatchActiveNs / 1_000_000L).coerceAtLeast(0L)
-                    val partialRef1xMs = commands.take(index + 1).sumOf { stepSettings.effectiveBaseDelayMs(it.delayBeforeMs) }
+                    val partialRef1xMs = commands.take(completedCount).sumOf { stepSettings.effectiveBaseDelayMs(it.delayBeforeMs) }
                     val liveMeasuredX = if (activeElapsedMs > 0L && partialRef1xMs > 0L) {
                         (partialRef1xMs.toDouble() / activeElapsedMs.toDouble()).toFloat()
                     } else {
                         0f
                     }
+                    val stepLabel = if (chunk.size > 1) "Batch(${chunk.size})" else chunk.first().keyLabel
                     onProgressUpdate(
-                        index,
-                        cmd.keyLabel,
+                        endExclusive - 1,
+                        stepLabel,
                         stepSettings,
                         PlaybackBenchmarkMetrics(
                             requestedMultiplierX = stepSettings.speedMultiplier(),
@@ -1177,9 +1275,11 @@ class MacroEngine(
                             expectedTargetDurationMs = kotlin.math.round(expectedTargetAccumMs).toLong(),
                             actualElapsedMs = activeElapsedMs,
                             actualAchievedMultiplierX = liveMeasuredX,
-                            completedCommands = index + 1,
+                            completedCommands = completedCount,
                             totalCommands = commands.size,
-                            isRunning = index < commands.lastIndex,
+                            dispatchedBatches = dispatchedBatches,
+                            executionPathLabel = lastExecPath,
+                            isRunning = !isLast,
                             lastPassTimestampMs = System.currentTimeMillis()
                         )
                     )
@@ -1188,6 +1288,7 @@ class MacroEngine(
                 if (waitMsNeeded == 0L) {
                     yield()
                 }
+                index = endExclusive
             }
 
             val passEndActiveNs = (nanoClock() - passStartNs - pausedTotalNs).coerceAtLeast(0L)
@@ -1207,6 +1308,8 @@ class MacroEngine(
                 actualAchievedMultiplierX = finalAchievedX,
                 completedCommands = commands.size,
                 totalCommands = commands.size,
+                dispatchedBatches = dispatchedBatches,
+                executionPathLabel = lastExecPath,
                 isRunning = false,
                 lastPassTimestampMs = System.currentTimeMillis()
             )

@@ -52,6 +52,19 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <service
+            android:name=".service.MacroFastInputMethodService"
+            android:exported="true"
+            android:label="@string/fast_ime_label"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/macro_input_method" />
+        </service>
     </application>
 
 </manifest>
